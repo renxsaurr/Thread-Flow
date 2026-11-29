@@ -10,7 +10,7 @@ using MessageBox = ThreadFlow.WinForms.Theme.AppMessageBox;
 namespace ThreadFlow.WinForms;
 
 /// <summary>Tenant Admin workspace and its user and company settings screens.</summary>
-public sealed class TenantAdminForm : Form
+public sealed class TenantAdminForm : Form 
 {
     // All sizes below are written for 96 DPI (100% scaling).
     // AutoScaleMode.Dpi scales them up on higher-DPI screens, like the platform admin screen.
@@ -2806,7 +2806,7 @@ public sealed class TenantAdminForm : Form
 internal static class ThreadFlowRoleLabels
 {
     public static bool RequiresBranchAssignment(string role) => role is
-        "SalesClerk" or "CustomerServiceAgent" or "InventoryPurchasingStaff" or "BranchManager";
+        "SalesClerk" or "CustomerServiceAgent" or "InventoryPurchasingStaff" or "Manufacturing" or "BranchManager";
 
     public static string Format(string role) => role switch
     {
@@ -2817,6 +2817,7 @@ internal static class ThreadFlowRoleLabels
         "SalesClerk" => "Sales Clerk",
         "CustomerServiceAgent" => "Customer Service Agent",
         "InventoryPurchasingStaff" => "Inventory/Purchasing Staff",
+        "Manufacturing" => "Manufacturing",
         _ => role
     };
 }

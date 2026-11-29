@@ -38,6 +38,9 @@ namespace ThreadFlow.WinForms
             if (ApiSession.HasRole("InventoryPurchasingStaff"))
                 return new InventoryPurchasingForm();
 
+            if (ApiSession.HasRole("Manufacturing"))
+                return new ManufacturingForm();
+
             if (ApiSession.HasRole("SalesClerk") && !ApiSession.HasRole("TenantAdmin"))
                 return new SalesForm();
 

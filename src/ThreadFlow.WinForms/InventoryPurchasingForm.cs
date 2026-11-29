@@ -19,7 +19,7 @@ namespace ThreadFlow.WinForms
     /// blue header bar with search, sidebar navigation and Docker Desktop-style tables. Creating and
     /// editing records happens in focused dialogs instead of forms squeezed under the table.
     /// </summary>
-    public sealed class InventoryPurchasingForm : Form
+    public sealed partial class InventoryPurchasingForm : Form
     {
         // All sizes below are written for 96 DPI (100% scaling).
         // AutoScaleMode.Dpi scales them up on higher-DPI screens, like the auth screens.
@@ -98,6 +98,9 @@ namespace ThreadFlow.WinForms
         private readonly DataGridView _ordersGrid = new();
         private readonly DataGridView _stockGrid = new();
         private readonly DataGridView _movementsGrid = new();
+        private readonly DataGridView _materialsGrid = new();
+        private readonly DataGridView _materialOrdersGrid = new();
+        private readonly DataGridView _materialRequestsGrid = new();
         private readonly BranchBadge _branchBadge = new();
 
         private readonly RoundedButton _refresh = MakeSecondaryButton("Refresh");
@@ -127,6 +130,9 @@ namespace ThreadFlow.WinForms
         private readonly SidebarNavButton _navOrders = new("Purchase Orders", NavIcon.Orders);
         private readonly SidebarNavButton _navStockControl = new("Stock Control", NavIcon.StockControl);
         private readonly SidebarNavButton _navStockHistory = new("Stock History", NavIcon.StockHistory);
+        private readonly SidebarNavButton _navMaterials = new("Materials", NavIcon.Materials);
+        private readonly SidebarNavButton _navMaterialRequests = new("Material requests", NavIcon.MaterialRequests);
+        private readonly SidebarNavButton _navMaterialOrders = new("Material orders", NavIcon.MaterialOrders);
         private readonly SidebarNavButton _navLogout = new("Log out", NavIcon.LogOut);
 
         private readonly Panel _topBar = new ResizeEdgePanel();
@@ -154,12 +160,18 @@ namespace ThreadFlow.WinForms
         private readonly Panel _ordersPage = new();
         private readonly Panel _stockPage = new();
         private readonly Panel _movementsPage = new();
+        private readonly Panel _materialsPage = new();
+        private readonly Panel _materialOrdersPage = new();
+        private readonly Panel _materialRequestsPage = new();
         private readonly Label _productsHint = new();
         private readonly Label _suppliersHint = new();
         private readonly Label _receiptsHint = new();
         private readonly Label _ordersHint = new();
         private readonly Label _stockHint = new();
         private readonly Label _movementsHint = new();
+        private readonly Label _materialsHint = new();
+        private readonly Label _materialOrdersHint = new();
+        private readonly Label _materialRequestsHint = new();
 
         // Filters Stock Control down to items that have reached their reorder level.
         private readonly CheckBox _lowStockOnly = new()
@@ -192,6 +204,9 @@ namespace ThreadFlow.WinForms
         private string _ordersHintText = string.Empty;
         private string _stockHintText = string.Empty;
         private string _movementsHintText = string.Empty;
+        private string _materialsHintText = string.Empty;
+        private string _materialOrdersHintText = string.Empty;
+        private string _materialRequestsHintText = string.Empty;
 
         private InventoryPage _activePage = InventoryPage.Products;
         // Staff are assigned to their own branch, so it is shown (not picked) in the page header.
@@ -204,7 +219,10 @@ namespace ThreadFlow.WinForms
             Receipts,
             Orders,
             StockControl,
-            StockHistory
+            StockHistory,
+            Materials,
+            MaterialRequests,
+            MaterialOrders
         }
 
         private enum NavIcon
@@ -215,6 +233,9 @@ namespace ThreadFlow.WinForms
             Orders,
             StockControl,
             StockHistory,
+            Materials,
+            MaterialRequests,
+            MaterialOrders,
             LogOut
         }
 
@@ -322,12 +343,16 @@ namespace ThreadFlow.WinForms
             StyleGrid(_ordersGrid);
             StyleGrid(_stockGrid);
             StyleGrid(_movementsGrid);
+            StyleGrid(_materialsGrid);
+            StyleGrid(_materialOrdersGrid);
+            StyleGrid(_materialRequestsGrid);
             ConfigureProductsGrid();
             ConfigureSuppliersGrid();
             ConfigureReceiptsGrid();
             ConfigureOrdersGrid();
             ConfigureStockGrid();
             ConfigureMovementsGrid();
+            ConfigureMaterialsWorkspaceGrids();
 
             TrackUserSelection(_productsGrid);
             TrackUserSelection(_suppliersGrid);
@@ -335,6 +360,9 @@ namespace ThreadFlow.WinForms
             TrackUserSelection(_ordersGrid);
             TrackUserSelection(_stockGrid);
             TrackUserSelection(_movementsGrid);
+            TrackUserSelection(_materialsGrid);
+            TrackUserSelection(_materialOrdersGrid);
+            TrackUserSelection(_materialRequestsGrid);
 
             _productsGrid.SelectionChanged += (_, _) => UpdateProductActions();
             _productsGrid.CellDoubleClick += (_, e) =>
@@ -370,6 +398,9 @@ namespace ThreadFlow.WinForms
                 if (e.RowIndex >= 0)
                     ShowSelectedMovementDetails();
             };
+            _materialsGrid.SelectionChanged += (_, _) => UpdateMaterialActions();
+            _materialOrdersGrid.SelectionChanged += (_, _) => UpdateMaterialOrderActions();
+            _materialRequestsGrid.SelectionChanged += (_, _) => UpdateMaterialRequestActions();
 
             BuildProductsPage();
             BuildSuppliersPage();
@@ -377,13 +408,15 @@ namespace ThreadFlow.WinForms
             BuildOrdersPage();
             BuildStockControlPage();
             BuildStockHistoryPage();
+            BuildMaterialsWorkspacePages();
 
             _pageHost.Location = new Point(ContentLeft, HeaderHeight);
             _pageHost.Size = new Size(contentWidth, FormHeight - HeaderHeight);
             _pageHost.BackColor = Palette.BackgroundSecondary.Color;
             _pageHost.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             _pageHost.Controls.AddRange([
-                _productsPage, _suppliersPage, _receiptsPage, _ordersPage, _stockPage, _movementsPage
+                _productsPage, _suppliersPage, _receiptsPage, _ordersPage, _stockPage, _movementsPage,
+                _materialsPage, _materialOrdersPage, _materialRequestsPage
             ]);
 
             _content.Controls.AddRange([
@@ -402,6 +435,9 @@ namespace ThreadFlow.WinForms
             UpdateSupplierActions();
             UpdateOrderActions();
             UpdateStockActions();
+            UpdateMaterialActions();
+            UpdateMaterialOrderActions();
+            UpdateMaterialRequestActions();
         }
 
         // ---- Pages ----
@@ -645,6 +681,9 @@ namespace ThreadFlow.WinForms
             _navOrders.Active = page == InventoryPage.Orders;
             _navStockControl.Active = page == InventoryPage.StockControl;
             _navStockHistory.Active = page == InventoryPage.StockHistory;
+            _navMaterials.Active = page == InventoryPage.Materials;
+            _navMaterialRequests.Active = page == InventoryPage.MaterialRequests;
+            _navMaterialOrders.Active = page == InventoryPage.MaterialOrders;
 
             _productsPage.Visible = page == InventoryPage.Products;
             _suppliersPage.Visible = page == InventoryPage.Suppliers;
@@ -652,6 +691,9 @@ namespace ThreadFlow.WinForms
             _ordersPage.Visible = page == InventoryPage.Orders;
             _stockPage.Visible = page == InventoryPage.StockControl;
             _movementsPage.Visible = page == InventoryPage.StockHistory;
+            _materialsPage.Visible = page == InventoryPage.Materials;
+            _materialRequestsPage.Visible = page == InventoryPage.MaterialRequests;
+            _materialOrdersPage.Visible = page == InventoryPage.MaterialOrders;
 
             // The badge is part of every page header, including the supplier directory.
             _branchBadge.Visible = true;
@@ -682,6 +724,21 @@ namespace ThreadFlow.WinForms
                     _title.Text = "Stock history";
                     _subtitle.Text = "Every stock movement recorded at a branch.";
                     _movementsGrid.Focus();
+                    break;
+                case InventoryPage.Materials:
+                    _title.Text = "Materials";
+                    _subtitle.Text = "Raw materials used to make finished products.";
+                    _materialsGrid.Focus();
+                    break;
+                case InventoryPage.MaterialRequests:
+                    _title.Text = "Material requests";
+                    _subtitle.Text = "Review and fulfill requests from Manufacturing.";
+                    _materialRequestsGrid.Focus();
+                    break;
+                case InventoryPage.MaterialOrders:
+                    _title.Text = "Material purchase orders";
+                    _subtitle.Text = "Purchase raw materials from suppliers for a branch.";
+                    _materialOrdersGrid.Focus();
                     break;
                 default:
                     _title.Text = "Stock receipts";
@@ -716,6 +773,18 @@ namespace ThreadFlow.WinForms
                 case InventoryPage.StockHistory:
                     _search.PlaceholderText = "Search stock history";
                     _search.SetSearchText(_movementSearchText);
+                    break;
+                case InventoryPage.Materials:
+                    _search.PlaceholderText = "Search materials";
+                    _search.SetSearchText(_materialSearchText);
+                    break;
+                case InventoryPage.MaterialRequests:
+                    _search.PlaceholderText = "Search material requests";
+                    _search.SetSearchText(_materialRequestSearchText);
+                    break;
+                case InventoryPage.MaterialOrders:
+                    _search.PlaceholderText = "Search material orders";
+                    _search.SetSearchText(_materialOrderSearchText);
                     break;
                 default:
                     _search.PlaceholderText = "Search stock receipts";
@@ -779,6 +848,18 @@ namespace ThreadFlow.WinForms
                     case InventoryPage.StockHistory:
                         _movementSearchText = _search.SearchText;
                         BindMovements();
+                        break;
+                    case InventoryPage.Materials:
+                        _materialSearchText = _search.SearchText;
+                        BindMaterials();
+                        break;
+                    case InventoryPage.MaterialRequests:
+                        _materialRequestSearchText = _search.SearchText;
+                        BindMaterialRequests();
+                        break;
+                    case InventoryPage.MaterialOrders:
+                        _materialOrderSearchText = _search.SearchText;
+                        BindMaterialOrders();
                         break;
                     default:
                         _receiptSearchText = _search.SearchText;
@@ -861,7 +942,8 @@ namespace ThreadFlow.WinForms
 
             var navItems = new[]
             {
-                _navProducts, _navSuppliers, _navReceipts, _navOrders, _navStockControl, _navStockHistory
+                _navProducts, _navSuppliers, _navReceipts, _navOrders, _navStockControl, _navStockHistory,
+                _navMaterials, _navMaterialRequests, _navMaterialOrders
             };
             for (var i = 0; i < navItems.Length; i++)
             {
@@ -877,6 +959,9 @@ namespace ThreadFlow.WinForms
             _navOrders.Click += (_, _) => ShowPage(InventoryPage.Orders);
             _navStockControl.Click += (_, _) => ShowPage(InventoryPage.StockControl);
             _navStockHistory.Click += (_, _) => ShowPage(InventoryPage.StockHistory);
+            _navMaterials.Click += async (_, _) => { ShowPage(InventoryPage.Materials); await RefreshMaterialsAsync(); };
+            _navMaterialRequests.Click += async (_, _) => { ShowPage(InventoryPage.MaterialRequests); await RefreshMaterialRequestsAsync(); };
+            _navMaterialOrders.Click += async (_, _) => { ShowPage(InventoryPage.MaterialOrders); await RefreshMaterialOrdersAsync(); };
 
             var navDivider = new Panel
             {
@@ -893,7 +978,7 @@ namespace ThreadFlow.WinForms
 
             _sidebar.Controls.AddRange([
                 _navProducts, _navSuppliers, _navReceipts, _navOrders, _navStockControl, _navStockHistory,
-                navDivider, _navLogout
+                _navMaterials, _navMaterialRequests, _navMaterialOrders, navDivider, _navLogout
             ]);
 
             _sidebarEdge.Location = new Point(SidebarWidth, 0);
@@ -1517,6 +1602,15 @@ namespace ThreadFlow.WinForms
                     case InventoryPage.StockHistory:
                         await RefreshMovementsAsync();
                         break;
+                    case InventoryPage.Materials:
+                        await RefreshMaterialsAsync();
+                        break;
+                    case InventoryPage.MaterialOrders:
+                        await RefreshMaterialOrdersAsync();
+                        break;
+                    case InventoryPage.MaterialRequests:
+                        await RefreshMaterialRequestsAsync();
+                        break;
                     default:
                         await RefreshReceiptsAsync();
                         break;
@@ -1650,6 +1744,9 @@ namespace ThreadFlow.WinForms
             _ordersHint.Text = _ordersHintText;
             _stockHint.Text = _stockHintText;
             _movementsHint.Text = _movementsHintText;
+            _materialsHint.Text = _materialsHintText;
+            _materialOrdersHint.Text = _materialOrdersHintText;
+            _materialRequestsHint.Text = _materialRequestsHintText;
         }
 
         private void BindProducts(Guid? selectId = null)
@@ -3705,6 +3802,15 @@ namespace ThreadFlow.WinForms
                 case InventoryPage.StockHistory:
                     _movementsHintText = "Could not complete the request.";
                     break;
+                case InventoryPage.Materials:
+                    _materialsHintText = "Could not complete the request.";
+                    break;
+                case InventoryPage.MaterialOrders:
+                    _materialOrdersHintText = "Could not complete the request.";
+                    break;
+                case InventoryPage.MaterialRequests:
+                    _materialRequestsHintText = "Could not complete the request.";
+                    break;
                 default:
                     _receiptsHintText = "Could not complete the request.";
                     break;
@@ -4782,6 +4888,7 @@ namespace ThreadFlow.WinForms
                 _saveAsync = saveAsync;
 
                 Theme.ThreadFlowTheme.Apply(this);
+                DoubleBuffered = true;
                 Theme.DialogChrome.Prepare(this);
 
                 SuspendLayout();
@@ -5465,9 +5572,69 @@ namespace ThreadFlow.WinForms
                             break;
                         }
 
-                    case NavIcon.LogOut:
+                                        case NavIcon.Materials:
                         {
-                            // Open door bracket with an arrow leaving it.
+                            // Thread spool: the raw material the production line consumes.
+                            var u = bounds.Width / 18f;
+                            var x0 = bounds.X;
+                            var y0 = bounds.Y;
+                            g.DrawPolygon(pen, [
+                                new PointF(x0 + 3f * u, y0 + 3f * u),
+                            new PointF(x0 + 15f * u, y0 + 3f * u),
+                            new PointF(x0 + 15f * u, y0 + 5.5f * u),
+                            new PointF(x0 + 13f * u, y0 + 5.5f * u),
+                            new PointF(x0 + 13f * u, y0 + 12.5f * u),
+                            new PointF(x0 + 15f * u, y0 + 12.5f * u),
+                            new PointF(x0 + 15f * u, y0 + 15f * u),
+                            new PointF(x0 + 3f * u, y0 + 15f * u),
+                            new PointF(x0 + 3f * u, y0 + 12.5f * u),
+                            new PointF(x0 + 5f * u, y0 + 12.5f * u),
+                            new PointF(x0 + 5f * u, y0 + 5.5f * u),
+                            new PointF(x0 + 3f * u, y0 + 5.5f * u)
+                            ]);
+                            // Thread wound around the barrel.
+                            g.DrawLine(pen, x0 + 5f * u, y0 + 8.5f * u, x0 + 13f * u, y0 + 6.5f * u);
+                            g.DrawLine(pen, x0 + 5f * u, y0 + 11.5f * u, x0 + 13f * u, y0 + 9.5f * u);
+                            break;
+                        }
+
+                    case NavIcon.MaterialRequests:
+                        {
+                            // Requisition clipboard: materials production has asked for.
+                            var u = bounds.Width / 18f;
+                            var x0 = bounds.X;
+                            var y0 = bounds.Y;
+                            g.DrawRectangle(pen, x0 + 3.5f * u, y0 + 2.5f * u, 11f * u, 14f * u);
+                            g.DrawRectangle(pen, x0 + 6.5f * u, y0 + 1f * u, 5f * u, 3f * u);
+                            g.DrawLine(pen, x0 + 6f * u, y0 + 7f * u, x0 + 12f * u, y0 + 7f * u);
+                            g.DrawLine(pen, x0 + 6f * u, y0 + 10f * u, x0 + 12f * u, y0 + 10f * u);
+                            g.DrawLines(pen, [
+                                new PointF(x0 + 6f * u, y0 + 13f * u),
+                            new PointF(x0 + 8f * u, y0 + 14.5f * u),
+                            new PointF(x0 + 12f * u, y0 + 12f * u)
+                            ]);
+                            break;
+                        }
+
+                    case NavIcon.MaterialOrders:
+                        {
+                            // Taped supplier parcel: the order that brings raw material in.
+                            var u = bounds.Width / 18f;
+                            var x0 = bounds.X;
+                            var y0 = bounds.Y;
+                            g.DrawRectangle(pen, x0 + 2f * u, y0 + 5f * u, 14f * u, 11f * u);
+                            g.DrawLines(pen, [
+                                new PointF(x0 + 2f * u, y0 + 5f * u),
+                            new PointF(x0 + 9f * u, y0 + 1.5f * u),
+                            new PointF(x0 + 16f * u, y0 + 5f * u)
+                            ]);
+                            g.DrawLine(pen, x0 + 9f * u, y0 + 1.5f * u, x0 + 9f * u, y0 + 16f * u);
+                            break;
+                        }
+
+                    case NavIcon.LogOut:
+                    {
+                        // Open door bracket with an arrow leaving it.
                             var left = bounds.X + (int)Math.Round(1 * scale);
                             var top = bounds.Y + (int)Math.Round(1 * scale);
                             var bottom = bounds.Bottom - (int)Math.Round(1 * scale);

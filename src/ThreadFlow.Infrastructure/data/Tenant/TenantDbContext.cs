@@ -3,6 +3,7 @@ using ThreadFlow.Domain.Modules.Crm;
 using ThreadFlow.Domain.Modules.Management;
 using ThreadFlow.Domain.Modules.Sales;
 using ThreadFlow.Domain.Modules.Inventory;
+using ThreadFlow.Domain.Modules.Manufacturing;
 
 namespace ThreadFlow.Infrastructure.data.Tenant;
 
@@ -22,12 +23,24 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
     public DbSet<PurchaseOrder> PurchaseOrders => Set<PurchaseOrder>();
     public DbSet<PurchaseOrderLine> PurchaseOrderLines => Set<PurchaseOrderLine>();
     public DbSet<InventoryStockMovement> InventoryStockMovements => Set<InventoryStockMovement>();
+    public DbSet<InventoryMaterial> InventoryMaterials => Set<InventoryMaterial>();
+    public DbSet<BranchMaterialStock> BranchMaterialStocks => Set<BranchMaterialStock>();
+    public DbSet<SupplierMaterial> SupplierMaterials => Set<SupplierMaterial>();
+    public DbSet<MaterialPurchaseOrder> MaterialPurchaseOrders => Set<MaterialPurchaseOrder>();
+    public DbSet<MaterialPurchaseOrderLine> MaterialPurchaseOrderLines => Set<MaterialPurchaseOrderLine>();
+    public DbSet<MaterialRequest> MaterialRequests => Set<MaterialRequest>();
+    public DbSet<MaterialRequestLine> MaterialRequestLines => Set<MaterialRequestLine>();
+    public DbSet<MaterialStockMovement> MaterialStockMovements => Set<MaterialStockMovement>();
     public DbSet<SalePayment> SalePayments => Set<SalePayment>();
     public DbSet<CashierShift> CashierShifts => Set<CashierShift>();
     public DbSet<HeldSale> HeldSales => Set<HeldSale>();
     public DbSet<HeldSaleLine> HeldSaleLines => Set<HeldSaleLine>();
     public DbSet<SaleReturn> SaleReturns => Set<SaleReturn>();
     public DbSet<SaleReturnLine> SaleReturnLines => Set<SaleReturnLine>();
+    public DbSet<ProductRecipe> ProductRecipes => Set<ProductRecipe>();
+    public DbSet<ProductRecipeLine> ProductRecipeLines => Set<ProductRecipeLine>();
+    public DbSet<ProductionOrder> ProductionOrders => Set<ProductionOrder>();
+    public DbSet<ProductionOrderRequirement> ProductionOrderRequirements => Set<ProductionOrderRequirement>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -293,6 +306,153 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<InventoryMaterial>(entity =>
+        {
+            entity.ToTable("InventoryMaterials");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Sku).HasMaxLength(48).IsRequired();
+            entity.HasIndex(x => x.Sku).IsUnique();
+            entity.Property(x => x.Name).HasMaxLength(160).IsRequired();
+            entity.Property(x => x.UnitOfMeasure).HasMaxLength(24).IsRequired();
+        });
+
+        modelBuilder.Entity<BranchMaterialStock>(entity =>
+        {
+            entity.ToTable("BranchMaterialStocks");
+            entity.HasKey(x => new { x.BranchId, x.MaterialId });
+            entity.Property(x => x.QuantityOnHand).HasPrecision(18, 3).IsRequired();
+            entity.Property(x => x.QuantityReserved).HasPrecision(18, 3).IsRequired();
+            entity.Property(x => x.ReorderLevel).HasPrecision(18, 3).IsRequired();
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<InventoryMaterial>().WithMany().HasForeignKey(x => x.MaterialId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<SupplierMaterial>(entity =>
+        {
+            entity.ToTable("SupplierMaterials");
+            entity.HasKey(x => new { x.SupplierId, x.MaterialId });
+            entity.Property(x => x.UnitCost).HasPrecision(18, 2).IsRequired();
+            entity.Property(x => x.UpdatedAtUtc).IsRequired();
+            entity.HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<InventoryMaterial>().WithMany().HasForeignKey(x => x.MaterialId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(x => x.MaterialId);
+        });
+
+        modelBuilder.Entity<MaterialPurchaseOrder>(entity =>
+        {
+            entity.ToTable("MaterialPurchaseOrders");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Number).HasMaxLength(40).IsRequired();
+            entity.HasIndex(x => x.Number).IsUnique();
+            entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Notes).HasMaxLength(1000).IsRequired();
+            entity.HasIndex(x => new { x.BranchId, x.CreatedAtUtc });
+            entity.HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(x => x.Lines).WithOne().HasForeignKey(x => x.PurchaseOrderId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<MaterialPurchaseOrderLine>(entity =>
+        {
+            entity.ToTable("MaterialPurchaseOrderLines");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.QuantityOrdered).HasPrecision(18, 3).IsRequired();
+            entity.Property(x => x.QuantityReceived).HasPrecision(18, 3).IsRequired();
+            entity.Property(x => x.UnitCost).HasPrecision(18, 2).IsRequired();
+            entity.HasOne<InventoryMaterial>().WithMany().HasForeignKey(x => x.MaterialId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<MaterialRequest>(entity =>
+        {
+            entity.ToTable("MaterialRequests");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Number).HasMaxLength(40).IsRequired();
+            entity.HasIndex(x => x.Number).IsUnique();
+            entity.Property(x => x.ProductionOrderReference).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Notes).HasMaxLength(1000).IsRequired();
+            entity.HasIndex(x => new { x.BranchId, x.Status, x.CreatedAtUtc });
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(x => x.Lines).WithOne().HasForeignKey(x => x.MaterialRequestId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<MaterialRequestLine>(entity =>
+        {
+            entity.ToTable("MaterialRequestLines");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.QuantityRequested).HasPrecision(18, 3).IsRequired();
+            entity.Property(x => x.QuantityReserved).HasPrecision(18, 3).IsRequired();
+            entity.Property(x => x.QuantityIssued).HasPrecision(18, 3).IsRequired();
+            entity.Property(x => x.QuantityReturned).HasPrecision(18, 3).IsRequired();
+            entity.HasOne<InventoryMaterial>().WithMany().HasForeignKey(x => x.MaterialId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<MaterialStockMovement>(entity =>
+        {
+            entity.ToTable("MaterialStockMovements");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Type).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Quantity).HasPrecision(18, 3).IsRequired();
+            entity.Property(x => x.QuantityChange).HasPrecision(18, 3).IsRequired();
+            entity.Property(x => x.Reference).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.Notes).HasMaxLength(500).IsRequired();
+            entity.HasIndex(x => new { x.BranchId, x.OccurredAtUtc });
+            entity.HasIndex(x => x.OperationId);
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<InventoryMaterial>().WithMany().HasForeignKey(x => x.MaterialId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<ProductRecipe>(entity =>
+        {
+            entity.ToTable("ProductRecipes");
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.ProductId).IsUnique();
+            entity.Property(x => x.Notes).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.Revision).IsRequired();
+            entity.HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(x => x.Lines).WithOne().HasForeignKey(x => x.ProductRecipeId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ProductRecipeLine>(entity =>
+        {
+            entity.ToTable("ProductRecipeLines");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.QuantityPerUnit).HasPrecision(18, 3).IsRequired();
+            entity.HasIndex(x => new { x.ProductRecipeId, x.MaterialId }).IsUnique();
+            entity.HasOne<InventoryMaterial>().WithMany().HasForeignKey(x => x.MaterialId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ProductionOrder>(entity =>
+        {
+            entity.ToTable("ProductionOrders");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Number).HasMaxLength(40).IsRequired();
+            entity.HasIndex(x => x.Number).IsUnique();
+            entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Notes).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.CompletionNotes).HasMaxLength(1000).IsRequired();
+            entity.HasIndex(x => new { x.BranchId, x.Status, x.CreatedAtUtc });
+            entity.HasIndex(x => x.MaterialRequestId);
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(x => x.Requirements).WithOne().HasForeignKey(x => x.ProductionOrderId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ProductionOrderRequirement>(entity =>
+        {
+            entity.ToTable("ProductionOrderRequirements");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.MaterialSku).HasMaxLength(48).IsRequired();
+            entity.Property(x => x.MaterialName).HasMaxLength(160).IsRequired();
+            entity.Property(x => x.UnitOfMeasure).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.QuantityPerUnit).HasPrecision(18, 3).IsRequired();
+            entity.Property(x => x.RequiredQuantity).HasPrecision(18, 3).IsRequired();
+            entity.HasIndex(x => x.ProductionOrderId);
+            entity.HasIndex(x => x.MaterialId);
+            entity.HasOne<InventoryMaterial>().WithMany().HasForeignKey(x => x.MaterialId).OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

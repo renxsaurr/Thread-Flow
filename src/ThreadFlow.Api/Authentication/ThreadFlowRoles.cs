@@ -9,15 +9,18 @@ public static class ThreadFlowRoles
     public const string SalesClerk = "SalesClerk";
     public const string CustomerServiceAgent = "CustomerServiceAgent";
     public const string InventoryPurchasingStaff = "InventoryPurchasingStaff";
+    public const string Manufacturing = "Manufacturing";
 
     public const string TenantWorkspaceUsers = TenantAdmin + "," + TenantOwnerManager + "," +
-        BranchManager + "," + SalesClerk + "," + CustomerServiceAgent + "," + InventoryPurchasingStaff;
+        BranchManager + "," + SalesClerk + "," + CustomerServiceAgent + "," + InventoryPurchasingStaff +
+        "," + Manufacturing;
 
     public static readonly IReadOnlyList<string> TenantAssignableEmployeeRoles =
     [
         SalesClerk,
         CustomerServiceAgent,
         InventoryPurchasingStaff,
+        Manufacturing,
         TenantOwnerManager,
         BranchManager
     ];
@@ -26,5 +29,6 @@ public static class ThreadFlowRoles
         string.Equals(role, SalesClerk, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(role, CustomerServiceAgent, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(role, InventoryPurchasingStaff, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(role, Manufacturing, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(role, BranchManager, StringComparison.OrdinalIgnoreCase);
 }
