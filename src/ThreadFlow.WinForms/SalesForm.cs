@@ -144,6 +144,14 @@ public sealed class SalesForm : Form
     private readonly RoundedButton _historyRefreshButton = MakeSecondaryButton("Refresh");
     private readonly RoundedButton _historyReceiptButton = MakePrimaryButton("View receipt");
 
+    // Cashier shift history page: branch-wide register sessions and their closing reconciliation.
+    private readonly Panel _shiftHistoryBody = new();
+    private readonly DataGridView _shiftHistoryGrid = new();
+    private readonly Label _shiftHistoryHint = new();
+    private readonly RoundedButton _shiftHistoryRefreshButton = MakeSecondaryButton("Refresh");
+    private List<CashierShiftHistoryDto> _shiftHistory = [];
+    private string _shiftSearchText = string.Empty;
+
     // Window shell (same pieces as the Tenant Admin screen).
     private readonly Panel _topBar = new ResizeEdgePanel();
     private readonly Panel _content = new ResizeEdgePanel();
@@ -151,6 +159,7 @@ public sealed class SalesForm : Form
     private readonly Panel _sidebarEdge = new();
     private readonly SidebarNavButton _navSales = new("Sales", NavIcon.Sales);
     private readonly SidebarNavButton _navHistory = new("Sales history", NavIcon.SalesHistory);
+    private readonly SidebarNavButton _navShifts = new("Cashier shifts", NavIcon.CashierShifts);
     private readonly SidebarNavButton _navLogout = new("Log out", NavIcon.LogOut);
     private readonly HeaderSearchBox _search = new("Search products");
     private readonly CaptionButton _captionMinimize = new(CaptionGlyph.Minimize);
@@ -165,6 +174,7 @@ public sealed class SalesForm : Form
     private readonly Panel _historyBody = new();
     private Control[] _salesPageControls = [];
     private Control[] _historyPageControls = [];
+    private Control[] _shiftHistoryPageControls = [];
 
     // The header search looks products up on the server, so it waits for a short pause in typing.
     private readonly System.Windows.Forms.Timer _searchDebounce = new() { Interval = 350 };
@@ -186,6 +196,7 @@ public sealed class SalesForm : Form
     {
         Sales,
         SalesHistory,
+        CashierShifts,
         LogOut
     }
 
@@ -294,11 +305,13 @@ public sealed class SalesForm : Form
 
         BuildSalesPage(contentWidth);
         BuildSalesHistoryPage(contentWidth);
+        BuildCashierShiftsPage(contentWidth);
 
         _content.Controls.AddRange([
             _sidebar, _sidebarEdge, _title, _subtitle, _branchSlot, _shiftButton, headerDivider,
             .. _salesPageControls,
-            .. _historyPageControls
+            .. _historyPageControls,
+            .. _shiftHistoryPageControls
         ]);
 
         _content.Dock = DockStyle.Fill;
@@ -346,6 +359,13 @@ public sealed class SalesForm : Form
             {
                 _historySearchText = _search.SearchText;
                 ApplySalesHistorySearch();
+                return;
+            }
+
+            if (_shiftHistoryBody.Visible)
+            {
+                _shiftSearchText = _search.SearchText;
+                ApplyShiftHistorySearch();
                 return;
             }
 
@@ -445,6 +465,11 @@ public sealed class SalesForm : Form
         _navHistory.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         _navHistory.Click += (_, _) => ShowSalesHistoryView();
 
+        _navShifts.Location = new Point(0, 16 + (NavItemHeight + 4) * 2);
+        _navShifts.Size = new Size(SidebarWidth, NavItemHeight);
+        _navShifts.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        _navShifts.Click += (_, _) => ShowCashierShiftsView();
+
         // Adding a navigation item later: add a NavIcon value and its drawing in DrawIcon, create a
         // SidebarNavButton below this one (next Location is 16 + (NavItemHeight + 4) * index),
         // build the new page's controls into their own array like _salesPageControls, and switch
@@ -464,7 +489,7 @@ public sealed class SalesForm : Form
         _navLogout.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         _navLogout.Click += (_, _) => LogOut();
 
-        _sidebar.Controls.AddRange([_navSales, _navHistory, navDivider, _navLogout]);
+        _sidebar.Controls.AddRange([_navSales, _navHistory, _navShifts, navDivider, _navLogout]);
 
         _sidebarEdge.Location = new Point(SidebarWidth, 0);
         _sidebarEdge.Size = new Size(1, FormHeight);
@@ -585,6 +610,122 @@ public sealed class SalesForm : Form
 
         _historyPageControls = [_historyBody, footer];
         SetPageVisible(_historyPageControls, false);
+    }
+
+    private void BuildCashierShiftsPage(int contentWidth)
+    {
+        const int edgeSlack = 4;
+        var bodyHeight = FormHeight - HeaderHeight - FooterHeight;
+
+        _shiftHistoryBody.Location = new Point(ContentLeft, HeaderHeight);
+        _shiftHistoryBody.Size = new Size(contentWidth + edgeSlack, bodyHeight);
+        _shiftHistoryBody.BackColor = Palette.BackgroundSecondary.Color;
+        _shiftHistoryBody.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+
+        StyleHistoryGrid(_shiftHistoryGrid);
+        _shiftHistoryGrid.BackgroundColor = Palette.BackgroundSecondary.Color;
+        _shiftHistoryGrid.DefaultCellStyle.BackColor = Palette.BackgroundSecondary.Color;
+        _shiftHistoryGrid.ColumnHeadersDefaultCellStyle.BackColor = Palette.BackgroundSecondary.Color;
+        _shiftHistoryGrid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Palette.BackgroundSecondary.Color;
+        // The cashier and the two timestamps are sized to their own content: squeezed by the fill
+        // weights they were cut off with an ellipsis, which hid who ran the shift and when.
+        _shiftHistoryGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Cashier", DataPropertyName = nameof(CashierShiftHistoryDto.OpenedBy), AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells });
+        _shiftHistoryGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Opened", DataPropertyName = nameof(CashierShiftHistoryDto.OpenedAtUtc), AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells });
+        _shiftHistoryGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Closed", DataPropertyName = nameof(CashierShiftHistoryDto.ClosedAtUtc), AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells, DefaultCellStyle = { NullValue = "—" } });
+        _shiftHistoryGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Status", DataPropertyName = nameof(CashierShiftHistoryDto.Status), FillWeight = 65 });
+        _shiftHistoryGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Opening cash", DataPropertyName = nameof(CashierShiftHistoryDto.OpeningCash), FillWeight = 95 });
+        _shiftHistoryGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Cash sales", DataPropertyName = nameof(CashierShiftHistoryDto.CashSales), FillWeight = 90 });
+        _shiftHistoryGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Expected", DataPropertyName = nameof(CashierShiftHistoryDto.ExpectedCash), FillWeight = 90 });
+        _shiftHistoryGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Counted", DataPropertyName = nameof(CashierShiftHistoryDto.ClosingCash), FillWeight = 90, DefaultCellStyle = { NullValue = "—" } });
+        _shiftHistoryGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Variance", DataPropertyName = nameof(CashierShiftHistoryDto.Variance), FillWeight = 95, DefaultCellStyle = { NullValue = "—" } });
+        _shiftHistoryGrid.CellFormatting += (_, e) =>
+        {
+            if (e.Value is not decimal amount || e.RowIndex < 0)
+            {
+                var dateColumn = _shiftHistoryGrid.Columns[e.ColumnIndex].DataPropertyName;
+                if (e.Value is DateTime timestamp && dateColumn is nameof(CashierShiftHistoryDto.OpenedAtUtc)
+                    or nameof(CashierShiftHistoryDto.ClosedAtUtc))
+                {
+                    e.Value = timestamp.ToLocalTime().ToString("g");
+                    e.FormattingApplied = true;
+                }
+                return;
+            }
+
+            var columnName = _shiftHistoryGrid.Columns[e.ColumnIndex].DataPropertyName;
+            if (columnName == nameof(CashierShiftHistoryDto.Variance))
+            {
+                e.Value = FormatShiftVariance(amount);
+                e.CellStyle.ForeColor = amount == 0m ? OkColor : amount < 0m ? DangerColor : WarnColor;
+                e.FormattingApplied = true;
+            }
+            else if (columnName is nameof(CashierShiftHistoryDto.OpeningCash)
+                or nameof(CashierShiftHistoryDto.CashSales)
+                or nameof(CashierShiftHistoryDto.ExpectedCash)
+                or nameof(CashierShiftHistoryDto.ClosingCash))
+            {
+                e.Value = TenantCurrencyFormatter.Format(amount);
+                e.FormattingApplied = true;
+            }
+        };
+        _shiftHistoryGrid.Dock = DockStyle.Fill;
+        _shiftHistoryBody.Controls.Add(_shiftHistoryGrid);
+
+        var footer = new Panel
+        {
+            BackColor = Palette.BackgroundSecondary.Color,
+            Location = new Point(ContentLeft, FormHeight - FooterHeight),
+            Size = new Size(contentWidth, FooterHeight),
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
+        };
+
+        ConfigureLabel(_shiftHistoryHint, SubtitleFont, Palette.TextSecondary.Color, ContentAlignment.MiddleLeft);
+        _shiftHistoryHint.Dock = DockStyle.Fill;
+        _shiftHistoryHint.Padding = new Padding(4, 0, 12, 0);
+        _shiftHistoryHint.Text = "Cashier shift records at this branch.";
+
+        _shiftHistoryRefreshButton.Size = new Size(110, ButtonHeight);
+        _shiftHistoryRefreshButton.Margin = new Padding(12, 0, 0, 0);
+        _shiftHistoryRefreshButton.Click += async (_, _) => await LoadCashierShiftHistoryAsync();
+
+        var footerButtons = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            FlowDirection = FlowDirection.RightToLeft,
+            BackColor = Palette.BackgroundSecondary.Color,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty,
+            Anchor = AnchorStyles.Right
+        };
+        footerButtons.Controls.Add(_shiftHistoryRefreshButton);
+
+        var footerTable = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Palette.BackgroundSecondary.Color,
+            Padding = new Padding(0, 12, 0, 12)
+        };
+        footerTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footerTable.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        footerTable.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        footerTable.Controls.Add(_shiftHistoryHint, 0, 0);
+        footerTable.Controls.Add(footerButtons, 1, 0);
+
+        var footerDivider = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 1,
+            BackColor = BrandTints.iceBlue.Color
+        };
+        footer.Controls.Add(footerTable);
+        footer.Controls.Add(footerDivider);
+
+        _shiftHistoryPageControls = [_shiftHistoryBody, footer];
+        SetPageVisible(_shiftHistoryPageControls, false);
     }
 
     // The history table columns, once: the same fields the sales-history popup used to show.
@@ -998,8 +1139,42 @@ public sealed class SalesForm : Form
         grid.AllowUserToDeleteRows = false;
         grid.AllowUserToResizeRows = false;
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        // When every column has reached the width of its own content, the table scrolls sideways
+        // instead of squeezing values into an ellipsis.
+        grid.ScrollBars = ScrollBars.Both;
         grid.Font = GridFont;
         grid.AutoGenerateColumns = false;
+    }
+
+    // Fill columns keep the table as wide as the page, but never narrower than the widest value
+    // they hold: if the content cannot all fit, the grid scrolls sideways rather than ending
+    // values with an ellipsis.
+    private void FitColumnsToContent(DataGridView grid)
+    {
+        if (grid.Columns.Count == 0)
+            return;
+
+        var scale = DeviceDpi / 96f;
+        int S(float value) => (int)Math.Round(value * scale);
+
+        const TextFormatFlags measureFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+
+        foreach (DataGridViewColumn column in grid.Columns)
+        {
+            var width = TextRenderer.MeasureText(
+                column.HeaderText, GridHeaderFont, new Size(int.MaxValue, int.MaxValue), measureFlags).Width;
+
+            foreach (DataGridViewRow row in grid.Rows)
+            {
+                var text = row.Cells[column.Index].FormattedValue?.ToString() ?? string.Empty;
+                var textWidth = TextRenderer.MeasureText(
+                    text, GridFont, new Size(int.MaxValue, int.MaxValue), measureFlags).Width;
+                width = Math.Max(width, textWidth);
+            }
+
+            // The cell padding is 12 on each side; the rest is slack for the header frame.
+            column.MinimumWidth = Math.Min(width + S(30), 420);
+        }
     }
 
     private static string GetInitial(string email)
@@ -1090,6 +1265,7 @@ public sealed class SalesForm : Form
     {
         _navSales.Active = true;
         _navHistory.Active = false;
+        _navShifts.Active = false;
         _title.Text = "Sales";
         _subtitle.Text = "Create a sale for the selected branch.";
         _search.PlaceholderText = "Search products";
@@ -1097,6 +1273,7 @@ public sealed class SalesForm : Form
         _search.Visible = true;
         _shiftButton.Visible = true;
         SetPageVisible(_historyPageControls, false);
+        SetPageVisible(_shiftHistoryPageControls, false);
         SetPageVisible(_salesPageControls, true);
         FitBranchSlot();
     }
@@ -1105,6 +1282,7 @@ public sealed class SalesForm : Form
     {
         _navSales.Active = false;
         _navHistory.Active = true;
+        _navShifts.Active = false;
         _title.Text = "Sales history";
         _subtitle.Text = "Completed sales at this branch.";
         _search.PlaceholderText = "Search sales";
@@ -1112,9 +1290,28 @@ public sealed class SalesForm : Form
         _search.Visible = true;
         _shiftButton.Visible = false;
         SetPageVisible(_salesPageControls, false);
+        SetPageVisible(_shiftHistoryPageControls, false);
         SetPageVisible(_historyPageControls, true);
         FitBranchSlot();
         _ = LoadSalesHistoryAsync();
+    }
+
+    private void ShowCashierShiftsView()
+    {
+        _navSales.Active = false;
+        _navHistory.Active = false;
+        _navShifts.Active = true;
+        _title.Text = "Cashier shifts";
+        _subtitle.Text = "Shift sessions and cash reconciliation at this branch.";
+        _search.PlaceholderText = "Search shifts";
+        _search.SetSearchText(_shiftSearchText);
+        _search.Visible = true;
+        _shiftButton.Visible = false;
+        SetPageVisible(_salesPageControls, false);
+        SetPageVisible(_historyPageControls, false);
+        SetPageVisible(_shiftHistoryPageControls, true);
+        FitBranchSlot();
+        _ = LoadCashierShiftHistoryAsync();
     }
 
     // The badge is only as wide as its words, so the shift button sits right beside it instead of
@@ -1193,6 +1390,8 @@ public sealed class SalesForm : Form
             // The history page is scoped to the branch, so follow the new selection.
             if (_historyBody.Visible)
                 await LoadSalesHistoryAsync();
+            else if (_shiftHistoryBody.Visible)
+                await LoadCashierShiftHistoryAsync();
         }
     }
 
@@ -1432,6 +1631,7 @@ public sealed class SalesForm : Form
                 .ToList();
 
         _historyGrid.DataSource = filteredSales.ToList();
+        FitColumnsToContent(_historyGrid);
         var branchName = (_branchPicker.SelectedItem as SalesBranchDto)?.Name ?? "this branch";
         _historyHint.Text = _historySales.Count == 0
             ? $"No completed sales at {branchName} yet."
@@ -1442,6 +1642,71 @@ public sealed class SalesForm : Form
                     : $"Showing {filteredSales.Count} matching sales. Select a sale to view or print its receipt.";
     }
 
+    private async Task LoadCashierShiftHistoryAsync()
+    {
+        if (_branchPicker.SelectedItem is not SalesBranchDto branch)
+        {
+            _shiftHistory = [];
+            ApplyShiftHistorySearch();
+            return;
+        }
+
+        _shiftHistoryRefreshButton.Enabled = false;
+        _shiftHistoryHint.Text = $"Loading cashier shifts at {branch.Name}...";
+        try
+        {
+            _shiftHistory = await _apiClient.GetShiftHistoryAsync(branch.Id);
+            ApplyShiftHistorySearch();
+        }
+        catch (HttpRequestException exception)
+        {
+            _shiftHistory = [];
+            _shiftHistoryGrid.DataSource = null;
+            _shiftHistoryHint.Text = "Could not load cashier shift history.";
+            MessageBox.Show(this, exception.Message, "Could not load cashier shifts", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _shiftHistoryRefreshButton.Enabled = true;
+        }
+    }
+
+    private void ApplyShiftHistorySearch()
+    {
+        var query = _shiftSearchText.Trim();
+        var filteredShifts = string.IsNullOrEmpty(query)
+            ? _shiftHistory
+            : _shiftHistory.Where(shift =>
+                    shift.OpenedBy.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    (shift.ClosedBy?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    shift.Status.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    shift.OpenedAtUtc.ToLocalTime().ToString("g").Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    (shift.ClosedAtUtc?.ToLocalTime().ToString("g").Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    TenantCurrencyFormatter.Format(shift.OpeningCash).Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    TenantCurrencyFormatter.Format(shift.CashSales).Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    TenantCurrencyFormatter.Format(shift.ExpectedCash).Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    (shift.ClosingCash is decimal closing && TenantCurrencyFormatter.Format(closing).Contains(query, StringComparison.OrdinalIgnoreCase)) ||
+                    (shift.Variance is decimal variance &&
+                        (FormatShiftVariance(variance).Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                         TenantCurrencyFormatter.Format(Math.Abs(variance)).Contains(query, StringComparison.OrdinalIgnoreCase))))
+                .ToList();
+
+        _shiftHistoryGrid.DataSource = filteredShifts.ToList();
+        FitColumnsToContent(_shiftHistoryGrid);
+        var branchName = (_branchPicker.SelectedItem as SalesBranchDto)?.Name ?? "this branch";
+        _shiftHistoryHint.Text = _shiftHistory.Count == 0
+            ? $"No cashier shifts recorded at {branchName} yet."
+            : filteredShifts.Count == 0
+                ? "No shifts match your search."
+                : string.IsNullOrEmpty(query)
+                    ? $"Showing {_shiftHistory.Count} recent shifts. Closing differences remain recorded here."
+                    : $"Showing {filteredShifts.Count} matching shifts. Closing differences remain recorded here.";
+    }
+
+    private static string FormatShiftVariance(decimal variance) => variance == 0m
+        ? "Balanced"
+        : $"{(variance < 0m ? "Short" : "Over")} {TenantCurrencyFormatter.Format(Math.Abs(variance))}";
+
     private async Task ShowSelectedReceiptAsync()
     {
         if (_historyGrid.CurrentRow?.DataBoundItem is not SaleHistoryDto selected) return;
@@ -1449,7 +1714,9 @@ public sealed class SalesForm : Form
 
         try
         {
-            ShowReceipt(await _apiClient.GetSaleAsync(selected.Id), branch.Name);
+            var sale = await _apiClient.GetSaleAsync(selected.Id);
+            var receiptSettings = await _apiClient.GetReceiptSettingsAsync();
+            ShowReceipt(sale, branch.Name, receiptSettings);
         }
         catch (HttpRequestException exception)
         {
@@ -1457,26 +1724,9 @@ public sealed class SalesForm : Form
         }
     }
 
-    private void ShowReceipt(SaleDetailDto sale, string branchName)
+    private void ShowReceipt(SaleDetailDto sale, string branchName, SalesReceiptSettingsDto receiptSettings)
     {
-        var receiptText = new System.Text.StringBuilder()
-            .AppendLine(branchName)
-            .AppendLine($"Receipt: {sale.SaleNumber}")
-            .AppendLine($"Date: {sale.OccurredAtUtc.ToLocalTime():g}")
-            .AppendLine(new string('-', 42));
-        foreach (var line in sale.Lines)
-        {
-            receiptText.AppendLine($"{line.ProductName} ({line.Color} / {line.Size})")
-                .AppendLine($"  {line.Quantity} x {TenantCurrencyFormatter.Format(line.UnitPrice)} = {TenantCurrencyFormatter.Format(line.LineTotal)}");
-        }
-        receiptText.AppendLine(new string('-', 42));
-        if (sale.DiscountAmount > 0)
-            receiptText.AppendLine($"Discount: -{TenantCurrencyFormatter.Format(sale.DiscountAmount)}");
-        receiptText.AppendLine($"TOTAL: {TenantCurrencyFormatter.Format(sale.TotalAmount)}")
-            .AppendLine("Payments:");
-        foreach (var payment in sale.Payments)
-            receiptText.AppendLine($"  {DisplayPaymentMethod(payment.Method)}: {TenantCurrencyFormatter.Format(payment.Amount)}");
-        receiptText.AppendLine().AppendLine("Thank you for your purchase!");
+        var receiptLines = BuildReceiptLines(sale, branchName, receiptSettings);
 
         using var dialog = new CardDialog(
             "Sale receipt",
@@ -1487,7 +1737,7 @@ public sealed class SalesForm : Form
 
         var preview = new TextBox
         {
-            Text = receiptText.ToString(), Multiline = true, ReadOnly = true,
+            Text = string.Join(Environment.NewLine, receiptLines), Multiline = true, ReadOnly = true,
             ScrollBars = ScrollBars.Vertical, WordWrap = false,
             BorderStyle = BorderStyle.None,
             Font = new Font("Consolas", 10F)
@@ -1497,22 +1747,56 @@ public sealed class SalesForm : Form
 
         var print = dialog.AddButton("Print", primary: true);
         var close = dialog.AddButton("Close", primary: false, DialogResult.Cancel);
-        print.Click += (_, _) => PrintReceipt(sale, branchName);
+        print.Click += (_, _) => PrintReceipt(sale, branchName, receiptSettings);
         dialog.CancelButton = close;
         dialog.ShowDialog(this);
     }
 
-    private void PrintReceipt(SaleDetailDto sale, string branchName)
+    private static List<string> BuildReceiptLines(
+        SaleDetailDto sale,
+        string branchName,
+        SalesReceiptSettingsDto receiptSettings)
     {
-        using var document = new PrintDocument { DocumentName = $"Receipt {sale.SaleNumber}" };
-        var lines = new List<string> { branchName, $"Receipt: {sale.SaleNumber}", $"Date: {sale.OccurredAtUtc.ToLocalTime():g}", new string('-', 42) };
-        lines.AddRange(sale.Lines.Select(line => $"{line.ProductName}  {line.Quantity} x {TenantCurrencyFormatter.Format(line.UnitPrice)} = {TenantCurrencyFormatter.Format(line.LineTotal)}"));
+        var lines = new List<string>();
+        AddReceiptText(lines, receiptSettings.ReceiptHeader);
+        lines.Add(branchName);
+        lines.Add($"Receipt: {sale.SaleNumber}");
+        lines.Add($"Date: {sale.OccurredAtUtc.ToLocalTime():g}");
         lines.Add(new string('-', 42));
-        if (sale.DiscountAmount > 0) lines.Add($"Discount: -{TenantCurrencyFormatter.Format(sale.DiscountAmount)}");
+        foreach (var line in sale.Lines)
+        {
+            lines.Add($"{line.ProductName} ({line.Color} / {line.Size})");
+            lines.Add($"  {line.Quantity} x {TenantCurrencyFormatter.Format(line.UnitPrice)} = {TenantCurrencyFormatter.Format(line.LineTotal)}");
+        }
+        lines.Add(new string('-', 42));
+        if (sale.DiscountAmount > 0)
+            lines.Add($"Discount: -{TenantCurrencyFormatter.Format(sale.DiscountAmount)}");
         lines.Add($"TOTAL: {TenantCurrencyFormatter.Format(sale.TotalAmount)}");
         lines.Add("Payments:");
-        lines.AddRange(sale.Payments.Select(payment => $"{DisplayPaymentMethod(payment.Method)}: {TenantCurrencyFormatter.Format(payment.Amount)}"));
-        lines.Add("Thank you for your purchase!");
+        lines.AddRange(sale.Payments.Select(payment =>
+            $"  {DisplayPaymentMethod(payment.Method)}: {TenantCurrencyFormatter.Format(payment.Amount)}"));
+
+        var footer = string.IsNullOrWhiteSpace(receiptSettings.ReceiptFooter)
+            ? "Thank you for your purchase!"
+            : receiptSettings.ReceiptFooter;
+        AddReceiptText(lines, footer, addLeadingBlankLine: true);
+        return lines;
+    }
+
+    private static void AddReceiptText(List<string> lines, string? text, bool addLeadingBlankLine = false)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        if (addLeadingBlankLine)
+            lines.Add(string.Empty);
+        lines.AddRange(text.Split(["\r\n", "\n", "\r"], StringSplitOptions.None));
+    }
+
+    private void PrintReceipt(SaleDetailDto sale, string branchName, SalesReceiptSettingsDto receiptSettings)
+    {
+        using var document = new PrintDocument { DocumentName = $"Receipt {sale.SaleNumber}" };
+        var lines = BuildReceiptLines(sale, branchName, receiptSettings);
         var nextLine = 0;
         document.PrintPage += (_, e) =>
         {
@@ -1582,7 +1866,13 @@ public sealed class SalesForm : Form
             {
                 var closed = await _apiClient.CloseShiftAsync(_cashierShift.Id, new CloseCashierShiftDto(cash.Value));
                 var expected = closed.OpeningCash + (closed.CashSales ?? 0m);
-                _statusLabel.Text = $"Shift closed. Expected cash {TenantCurrencyFormatter.Format(expected)}; counted {TenantCurrencyFormatter.Format(cash.Value)}.";
+                var variance = cash.Value - expected;
+                var reconciliation = variance == 0m
+                    ? "Balanced."
+                    : variance < 0m
+                        ? $"Short by {TenantCurrencyFormatter.Format(Math.Abs(variance))}."
+                        : $"Over by {TenantCurrencyFormatter.Format(variance)}.";
+                _statusLabel.Text = $"Shift closed. Expected {TenantCurrencyFormatter.Format(expected)}; counted {TenantCurrencyFormatter.Format(cash.Value)}. {reconciliation} Review the saved record in Cashier shifts.";
                 _cashierShift = null;
             }
         }
@@ -2664,6 +2954,17 @@ public sealed class SalesForm : Form
 
                         g.DrawLine(pen, X(0.32f), Y(0.34f), X(0.68f), Y(0.34f));
                         g.DrawLine(pen, X(0.32f), Y(0.56f), X(0.60f), Y(0.56f));
+                        break;
+                    }
+
+                case NavIcon.CashierShifts:
+                    {
+                        // A small clock for the register session and its recorded duration.
+                        var inset = (int)Math.Round(1.5f * scale);
+                        var clock = Rectangle.Inflate(bounds, -inset, -inset);
+                        g.DrawEllipse(pen, clock);
+                        g.DrawLine(pen, cx, cy, cx, bounds.Y + bounds.Height * 0.25f);
+                        g.DrawLine(pen, cx, cy, bounds.X + bounds.Width * 0.70f, cy + bounds.Height * 0.12f);
                         break;
                     }
 

@@ -109,6 +109,19 @@ public sealed class SalesApiClient
         return await Http.GetFromJsonAsync<List<SaleHistoryDto>>($"api/sales/history?branchId={branchId}", cancellationToken) ?? [];
     }
 
+    public async Task<List<CashierShiftHistoryDto>> GetShiftHistoryAsync(Guid branchId, CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await Http.GetFromJsonAsync<List<CashierShiftHistoryDto>>($"api/sales/shifts?branchId={branchId}", cancellationToken) ?? [];
+    }
+
+    public async Task<SalesReceiptSettingsDto> GetReceiptSettingsAsync(CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await Http.GetFromJsonAsync<SalesReceiptSettingsDto>("api/sales/receipt-settings", cancellationToken)
+            ?? new SalesReceiptSettingsDto(null, null);
+    }
+
     public async Task<SaleDetailDto> GetSaleAsync(Guid id, CancellationToken cancellationToken = default)
     {
         ApiSession.ApplyAuthorization(Http);
@@ -195,6 +208,10 @@ public sealed record OpenCashierShiftDto(Guid BranchId, decimal OpeningCash);
 public sealed record CloseCashierShiftDto(decimal CountedCash);
 public sealed record CashierShiftDto(Guid Id, Guid BranchId, DateTime OpenedAtUtc,
     decimal OpeningCash, decimal? CashSales, string Status);
+public sealed record CashierShiftHistoryDto(Guid Id, string OpenedBy, string? ClosedBy,
+    DateTime OpenedAtUtc, DateTime? ClosedAtUtc, decimal OpeningCash, decimal CashSales,
+    decimal ExpectedCash, decimal? ClosingCash, decimal? Variance, string Status);
+public sealed record SalesReceiptSettingsDto(string? ReceiptHeader, string? ReceiptFooter);
 public sealed record SalesCustomerDto(Guid Id, string Name, string? Phone, string? Email);
 public sealed record SaveHeldSaleDto(Guid BranchId, Guid? CustomerId, string? CustomerName, IReadOnlyList<CreateSaleLineRequestDto> Lines);
 public sealed record HeldSaleSummaryDto(Guid Id, string HoldNumber, DateTime CreatedAtUtc, int Units, string? CustomerName);

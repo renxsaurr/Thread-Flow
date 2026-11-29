@@ -115,6 +115,82 @@ public sealed class SalesController(
             shift.OpeningCash, cashSales, shift.Status));
     }
 
+    [HttpGet("receipt-settings")]
+    public async Task<ActionResult<SalesReceiptSettings>> GetReceiptSettings(CancellationToken cancellationToken)
+    {
+        var settings = await masterDb.TenantCompanySettings.AsNoTracking()
+            .FirstOrDefaultAsync(item => item.TenantId == currentTenant.TenantId, cancellationToken);
+        return Ok(new SalesReceiptSettings(settings?.ReceiptHeader, settings?.ReceiptFooter));
+    }
+
+    [HttpGet("shifts")]
+    public async Task<ActionResult<IReadOnlyList<CashierShiftHistoryItem>>> GetShifts(
+        [FromQuery] Guid branchId, CancellationToken cancellationToken)
+    {
+        if (!await IsAllowedBranchAsync(branchId, cancellationToken)) return Forbid();
+
+        var shifts = await db.CashierShifts.AsNoTracking()
+            .Where(item => item.BranchId == branchId)
+            .OrderByDescending(item => item.OpenedAtUtc)
+            .Select(item => new
+            {
+                item.Id,
+                item.OpenedByUserId,
+                item.ClosedByUserId,
+                item.OpenedAtUtc,
+                item.ClosedAtUtc,
+                item.OpeningCash,
+                item.ClosingCash,
+                item.Status
+            })
+            .ToListAsync(cancellationToken);
+
+        var shiftIds = shifts.Select(item => item.Id).ToArray();
+        var cashierIds = shifts.SelectMany(item => new[] { item.OpenedByUserId, item.ClosedByUserId })
+            .Where(id => id.HasValue)
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToArray();
+        var cashierNames = cashierIds.Length == 0
+            ? new Dictionary<Guid, string>()
+            : await masterDb.Users.AsNoTracking()
+                .Where(user => user.TenantId == currentTenant.TenantId && cashierIds.Contains(user.Id))
+                .ToDictionaryAsync(user => user.Id,
+                    user => user.Email ?? user.UserName ?? "Staff account", cancellationToken);
+        var cashSalesByShift = shiftIds.Length == 0
+            ? new Dictionary<Guid, decimal>()
+            : await (from payment in db.SalePayments.AsNoTracking()
+                join sale in db.Sales.AsNoTracking() on payment.SaleId equals sale.Id
+                where sale.CashierShiftId.HasValue && shiftIds.Contains(sale.CashierShiftId.Value) &&
+                      sale.Status == "Completed" && payment.Method == PaymentMethod.Cash
+                group payment by sale.CashierShiftId!.Value into paymentsByShift
+                select new { ShiftId = paymentsByShift.Key, Amount = paymentsByShift.Sum(item => item.Amount) })
+                .ToDictionaryAsync(item => item.ShiftId, item => item.Amount, cancellationToken);
+
+        return Ok(shifts.Select(shift =>
+        {
+            var cashSales = cashSalesByShift.GetValueOrDefault(shift.Id);
+            var expectedCash = shift.OpeningCash + cashSales;
+            var variance = shift.ClosingCash is decimal countedCash
+                ? countedCash - expectedCash
+                : (decimal?)null;
+            return new CashierShiftHistoryItem(
+                shift.Id,
+                cashierNames.GetValueOrDefault(shift.OpenedByUserId, "Staff account"),
+                shift.ClosedByUserId is Guid closedById
+                    ? cashierNames.GetValueOrDefault(closedById, "Staff account")
+                    : null,
+                shift.OpenedAtUtc,
+                shift.ClosedAtUtc,
+                shift.OpeningCash,
+                cashSales,
+                expectedCash,
+                shift.ClosingCash,
+                variance,
+                shift.Status);
+        }).ToArray());
+    }
+
     [HttpPost("shift/open")]
     public async Task<ActionResult<CashierShiftResponse>> OpenShift(
         [FromBody] OpenCashierShiftRequest request, CancellationToken cancellationToken)
@@ -439,6 +515,10 @@ public sealed record OpenCashierShiftRequest(Guid BranchId, decimal OpeningCash)
 public sealed record CloseCashierShiftRequest(decimal CountedCash);
 public sealed record CashierShiftResponse(Guid Id, Guid BranchId, DateTime OpenedAtUtc,
     decimal OpeningCash, decimal? CashSales, string Status);
+public sealed record SalesReceiptSettings(string? ReceiptHeader, string? ReceiptFooter);
+public sealed record CashierShiftHistoryItem(Guid Id, string OpenedBy, string? ClosedBy,
+    DateTime OpenedAtUtc, DateTime? ClosedAtUtc, decimal OpeningCash, decimal CashSales,
+    decimal ExpectedCash, decimal? ClosingCash, decimal? Variance, string Status);
 public sealed record SalesCustomerOption(Guid Id, string Name, string? Phone, string? Email);
 public sealed record SaveHeldSaleRequest(Guid BranchId, Guid? CustomerId, string? CustomerName, IReadOnlyList<CreateSaleLineRequest>? Lines);
 public sealed record HeldSaleSummary(Guid Id, string HoldNumber, DateTime CreatedAtUtc, int Units, string? CustomerName);
