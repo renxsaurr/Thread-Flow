@@ -13,6 +13,10 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
     public DbSet<Branch> Branches => Set<Branch>();
     public DbSet<Customer> Customers => Set<Customer>();
     public DbSet<CustomerInteraction> CustomerInteractions => Set<CustomerInteraction>();
+    public DbSet<LoyaltyAccount> LoyaltyAccounts => Set<LoyaltyAccount>();
+    public DbSet<LoyaltyTransaction> LoyaltyTransactions => Set<LoyaltyTransaction>();
+    public DbSet<LoyaltyReward> LoyaltyRewards => Set<LoyaltyReward>();
+    public DbSet<LoyaltyPolicy> LoyaltyPolicies => Set<LoyaltyPolicy>();
     public DbSet<Product> Products => Set<Product>();
     public DbSet<Sale> Sales => Set<Sale>();
     public DbSet<SaleLine> SaleLines => Set<SaleLine>();
@@ -60,6 +64,7 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
             entity.Property(x => x.Name).HasMaxLength(160).IsRequired();
             entity.Property(x => x.Email).HasMaxLength(254);
             entity.Property(x => x.Phone).HasMaxLength(32);
+            entity.HasIndex(x => x.Name);
         });
 
         modelBuilder.Entity<CustomerInteraction>(entity =>
@@ -70,11 +75,57 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(24).IsRequired();
             entity.Property(x => x.Subject).HasMaxLength(160).IsRequired();
             entity.Property(x => x.Details).HasMaxLength(4000).IsRequired();
+            entity.Property(x => x.ResolutionNotes).HasMaxLength(2000).IsRequired();
             entity.HasIndex(x => new { x.Type, x.Status, x.SubmittedAtUtc });
+            entity.HasIndex(x => new { x.CustomerId, x.SubmittedAtUtc });
             entity.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId)
                 .OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<LoyaltyAccount>(entity =>
+        {
+            entity.ToTable("LoyaltyAccounts");
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.CustomerId).IsUnique();
+            entity.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<LoyaltyTransaction>(entity =>
+        {
+            entity.ToTable("LoyaltyTransactions");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Type).HasConversion<string>().HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Source).HasMaxLength(48).IsRequired();
+            entity.Property(x => x.Reference).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.Reason).HasMaxLength(500);
+            entity.HasIndex(x => new { x.CustomerId, x.OccurredAtUtc });
+            entity.HasIndex(x => x.SaleId).IsUnique().HasFilter("[SaleId] IS NOT NULL");
+            entity.HasOne<LoyaltyAccount>().WithMany().HasForeignKey(x => x.LoyaltyAccountId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<LoyaltyReward>().WithMany().HasForeignKey(x => x.RewardId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<LoyaltyReward>(entity =>
+        {
+            entity.ToTable("LoyaltyRewards");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
+            entity.HasIndex(x => x.Name).IsUnique();
+            entity.Property(x => x.Description).HasMaxLength(500);
+        });
+
+        modelBuilder.Entity<LoyaltyPolicy>(entity =>
+        {
+            entity.ToTable("LoyaltyPolicies");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.PointsPerCurrencyUnit).HasPrecision(18, 4);
+            entity.Property(x => x.MinimumSaleAmount).HasPrecision(18, 2);
         });
 
         modelBuilder.Entity<Product>(entity =>

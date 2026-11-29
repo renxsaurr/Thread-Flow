@@ -9,13 +9,27 @@ public sealed class CustomerInteractionsApiClient
         BaseAddress = new Uri("http://localhost:5086/")
     };
 
-    public async Task<List<CustomerInteractionDto>> GetAllAsync(
+    public Task<List<CustomerInteractionDto>> GetAllAsync(
+        CancellationToken cancellationToken = default) =>
+        GetAsync(null, null, cancellationToken);
+
+    public async Task<List<CustomerInteractionDto>> GetAsync(
+        string? search,
+        string? status,
         CancellationToken cancellationToken = default)
     {
         ApiSession.ApplyAuthorization(Http);
-        return await Http.GetFromJsonAsync<List<CustomerInteractionDto>>(
-            "api/customer-interactions",
-            cancellationToken) ?? [];
+        var query = new List<string>();
+        if (!string.IsNullOrWhiteSpace(search))
+            query.Add($"search={Uri.EscapeDataString(search.Trim())}");
+        if (!string.IsNullOrWhiteSpace(status))
+            query.Add($"status={Uri.EscapeDataString(status)}");
+
+        var url = "api/customer-interactions";
+        if (query.Count > 0)
+            url += "?" + string.Join("&", query);
+
+        return await Http.GetFromJsonAsync<List<CustomerInteractionDto>>(url, cancellationToken) ?? [];
     }
 
     public async Task<CustomerInteractionDto> CreateAsync(
@@ -29,13 +43,29 @@ public sealed class CustomerInteractionsApiClient
             cancellationToken);
 
         if (!response.IsSuccessStatusCode)
-        {
-            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
-            throw new HttpRequestException(
-                $"The API returned {(int)response.StatusCode}: {errorBody}",
-                null,
-                response.StatusCode);
-        }
+            throw new InvalidOperationException(
+                await CustomerServiceApiClient.ReadErrorAsync(response, cancellationToken));
+
+        return await response.Content.ReadFromJsonAsync<CustomerInteractionDto>(
+            cancellationToken: cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty response.");
+    }
+
+    public async Task<CustomerInteractionDto> UpdateStatusAsync(
+        Guid id,
+        string status,
+        string? resolutionNotes,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        using var response = await Http.PutAsJsonAsync(
+            $"api/customer-interactions/{id}/status",
+            new UpdateInteractionStatusRequest(status, resolutionNotes),
+            cancellationToken);
+
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException(
+                await CustomerServiceApiClient.ReadErrorAsync(response, cancellationToken));
 
         return await response.Content.ReadFromJsonAsync<CustomerInteractionDto>(
             cancellationToken: cancellationToken)
@@ -49,12 +79,20 @@ public sealed record CreateCustomerInteractionRequest(
     string Subject,
     string Details);
 
+public sealed record UpdateInteractionStatusRequest(string Status, string? ResolutionNotes);
+
 public sealed record CustomerInteractionDto(
     Guid Id,
     Guid? BranchId,
     Guid? CustomerId,
+    string? CustomerName,
     string Type,
     string Status,
     string Subject,
     string Details,
-    DateTime SubmittedAtUtc);
+    string ResolutionNotes,
+    DateTime SubmittedAtUtc,
+    DateTime? UpdatedAtUtc,
+    DateTime? ResolvedAtUtc,
+    Guid? RecordedByUserId,
+    string? RecordedByName);

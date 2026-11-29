@@ -9,7 +9,8 @@ public sealed record CreateCustomerInteractionCommand(
     Guid? CustomerId,
     InteractionType Type,
     string Subject,
-    string Details);
+    string Details,
+    Guid? RecordedByUserId);
 
 public sealed class CreateCustomerInteraction(TenantDbContext db) 
 {
@@ -43,7 +44,8 @@ public sealed class CreateCustomerInteraction(TenantDbContext db)
             CustomerId = command.CustomerId,
             Type = command.Type,
             Subject = subject,
-            Details = details
+            Details = details,
+            RecordedByUserId = command.RecordedByUserId
         };
 
         db.CustomerInteractions.Add(interaction);

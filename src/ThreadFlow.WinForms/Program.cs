@@ -44,6 +44,9 @@ namespace ThreadFlow.WinForms
             if (ApiSession.HasRole("SalesClerk") && !ApiSession.HasRole("TenantAdmin"))
                 return new SalesForm();
 
+            if (ApiSession.HasRole("CustomerServiceAgent"))
+                return new CustomerServiceForm();
+
             return new TenantOwnerManagerForm();
         }
     }

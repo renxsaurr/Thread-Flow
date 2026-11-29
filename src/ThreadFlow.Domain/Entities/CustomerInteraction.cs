@@ -24,4 +24,8 @@ public sealed class CustomerInteraction
     public string Subject { get; set; } = string.Empty;
     public string Details { get; set; } = string.Empty;
     public DateTime SubmittedAtUtc { get; set; } = DateTime.UtcNow;
+    public Guid? RecordedByUserId { get; set; }
+    public string ResolutionNotes { get; set; } = string.Empty;
+    public DateTime? UpdatedAtUtc { get; set; }
+    public DateTime? ResolvedAtUtc { get; set; }
 }

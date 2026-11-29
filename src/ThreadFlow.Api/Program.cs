@@ -122,6 +122,9 @@ builder.Services.AddDbContext<TenantDbContext>((serviceProvider, options) =>
 
 builder.Services.AddScoped<CreateCustomerInteraction>();
 builder.Services.AddScoped<GetCustomerInteractions>();
+builder.Services.AddScoped<UpdateCustomerInteractionStatus>();
+builder.Services.AddScoped<CustomerProfiles>();
+builder.Services.AddScoped<LoyaltyService>();
 builder.Services.AddScoped<CreateSale>();
 builder.Services.AddScoped<GetSalesOperationalReport>();
 builder.Services.AddScoped<GetSalesCatalog>();
