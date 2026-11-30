@@ -39,6 +39,8 @@ internal sealed class InventoryMaterialsApiClient
         SendAsync<MaterialPurchaseOrderDto>(() => id is Guid orderId
             ? Http.PutAsJsonAsync($"api/inventory/materials/purchase-orders/{orderId}", request, ct)
             : Http.PostAsJsonAsync("api/inventory/materials/purchase-orders", request, ct), ct);
+    public Task SubmitOrderForApprovalAsync(Guid id, string note, CancellationToken ct = default) =>
+        SendNoContentAsync(() => Http.PostAsJsonAsync($"api/inventory/materials/purchase-orders/{id}/submit-approval", new SubmitMaterialOrderApprovalRequest(note), ct), ct);
     public Task PlaceOrderAsync(Guid id, CancellationToken ct = default) => SendNoContentAsync(() => Http.PostAsync($"api/inventory/materials/purchase-orders/{id}/place", null, ct), ct);
     public Task CancelOrderAsync(Guid id, CancellationToken ct = default) => SendNoContentAsync(() => Http.PostAsync($"api/inventory/materials/purchase-orders/{id}/cancel", null, ct), ct);
     public Task<MaterialPurchaseOrderDto> ReceiveOrderAsync(Guid id, ReceiveMaterialPurchaseOrderRequest request, CancellationToken ct = default) =>
@@ -91,6 +93,7 @@ internal sealed record MaterialOfferRequest(Guid SupplierId, decimal UnitCost);
 internal sealed record ReplaceMaterialOffersRequest(List<MaterialOfferRequest> Offers);
 internal sealed record SetMaterialReorderLevelRequest(decimal ReorderLevel);
 internal sealed record AdjustMaterialStockRequest(Guid BranchId, Guid MaterialId, decimal QuantityChange, string Reason, string? Reference);
+internal sealed record SubmitMaterialOrderApprovalRequest(string? Note);
 internal sealed record SaveMaterialPurchaseOrderLineRequest(Guid MaterialId, decimal Quantity);
 internal sealed record SaveMaterialPurchaseOrderRequest(Guid BranchId, Guid SupplierId, DateTime? ExpectedAtUtc, string? Notes, List<SaveMaterialPurchaseOrderLineRequest> Lines);
 internal sealed record ReceiveMaterialPurchaseOrderLineRequest(Guid PurchaseOrderLineId, decimal Quantity);

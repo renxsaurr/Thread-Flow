@@ -63,5 +63,5 @@ public sealed class TenantBranchesApiClient
 }
 
 public sealed record TenantBranchDto(Guid Id, string Code, string Name, bool IsActive);
-public sealed record SaveTenantBranchDto(string Code, string Name);
+public sealed record SaveTenantBranchDto(string Code, string Name, Guid? ManagerUserId = null);
 public sealed record SetTenantBranchStatusDto(bool IsActive);

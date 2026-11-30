@@ -30,6 +30,7 @@ public sealed partial class CustomerServiceForm
         Customers,
         Interactions,
         Loyalty,
+        Retention,
         LogOut
     }
 
@@ -217,6 +218,20 @@ public sealed partial class CustomerServiceForm
                         }
 
                         g.DrawPolygon(pen, points);
+                        break;
+                    }
+
+                case NavIcon.Retention:
+                    {
+                        // A bullseye with an arrow: a follow-up that is being worked.
+                        var centreX = bounds.X + bounds.Width / 2f;
+                        var centreY = bounds.Y + bounds.Height / 2f;
+                        g.DrawEllipse(pen, bounds.X + 1.5f * scale, bounds.Y + 1.5f * scale,
+                            bounds.Width - 3f * scale, bounds.Height - 3f * scale);
+                        g.DrawEllipse(pen, bounds.X + 5.5f * scale, bounds.Y + 5.5f * scale,
+                            bounds.Width - 11f * scale, bounds.Height - 11f * scale);
+                        g.DrawLine(pen, centreX + 1f * scale, centreY - 1f * scale,
+                            bounds.Right - 1f * scale, bounds.Y + 1f * scale);
                         break;
                     }
 

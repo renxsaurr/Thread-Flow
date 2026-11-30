@@ -13,6 +13,13 @@ public sealed class Sale
     public decimal DiscountAmount { get; set; }
     public string DiscountReason { get; set; } = string.Empty;
     public decimal TotalAmount { get; set; }
+    /// <summary>The first reward claim applied to this sale, if any. Retained for receipts and lookups.</summary>
+    public Guid? RewardClaimId { get; set; }
+    public decimal RewardDiscountAmount { get; set; }
+    /// <summary>Every reward applied to the sale, joined for display.</summary>
+    public string? RewardName { get; set; }
+    /// <summary>Total discount applied by active company or branch promotions at checkout.</summary>
+    public decimal PromotionDiscountAmount { get; set; }
     public string? VoidReason { get; set; }
     public Guid? VoidedByUserId { get; set; }
     public DateTime? VoidedAtUtc { get; set; }
@@ -27,5 +34,10 @@ public sealed class SaleLine
     public Guid ProductId { get; set; }
     public int Quantity { get; set; }
     public decimal UnitPrice { get; set; }
+    /// <summary>Promotion snapshot captured when the sale was completed.</summary>
+    public Guid? PromotionId { get; set; }
+    public string? PromotionName { get; set; }
+    public decimal PromotionDiscountPerUnit { get; set; }
+    public decimal PromotionDiscountAmount { get; set; }
     public decimal LineTotal { get; set; }
 }

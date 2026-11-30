@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
 using ThreadFlow.Api.Authentication;
+using ThreadFlow.Api.Modules.CustomerServiceAndLoyalty;
+using ThreadFlow.Api.Modules.ManagementApprovalsReporting;
 using ThreadFlow.Api.Modules.Sales;
 using ThreadFlow.Api.Tenancy;
 using ThreadFlow.Domain.Modules.Inventory;
@@ -19,11 +21,46 @@ namespace ThreadFlow.Api.Controllers;
 public sealed class SalesController(
     CreateSale createSale,
     GetSalesCatalog getSalesCatalog,
+    LoyaltyService loyaltyService,
     TenantDbContext db,
     MasterDbContext masterDb,
     TenantBranchAssignmentService branchAssignments,
+    SaleApprovalService saleApprovals,
+    PromotionPricingService promotionPricing,
     ICurrentTenantContext currentTenant) : ControllerBase
 {
+    [HttpPost("promotion-quote")]
+    public async Task<ActionResult<IReadOnlyList<PromotionLineQuoteResponse>>> QuotePromotions(
+        [FromBody] PromotionQuoteRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.Lines is null)
+            return BadRequest(new { error = "Add at least one product to quote promotions." });
+        var branchId = request.BranchId;
+        if (IsBranchEnabled())
+        {
+            var assignedBranchId = await branchAssignments.GetAssignedBranchIdAsync(User, cancellationToken);
+            if (assignedBranchId is null)
+                return Conflict(new { error = "Your account needs an active branch assignment. Contact your Tenant Admin." });
+            if (request.BranchId != assignedBranchId.Value)
+                return Forbid();
+            branchId = assignedBranchId.Value;
+        }
+        try
+        {
+            var lines = await promotionPricing.QuoteAsync(branchId, request.CustomerId,
+                request.Lines.Select(line => (line.ProductId, line.Quantity)).ToArray(), cancellationToken);
+            return Ok(lines.Select(line => new PromotionLineQuoteResponse(
+                line.ProductId, line.Quantity, line.UnitPrice, line.PromotionId, line.PromotionName,
+                line.DiscountType, line.DiscountValue, line.DiscountPerUnit, line.DiscountAmount,
+                line.UnitPrice * line.Quantity - line.DiscountAmount)).ToArray());
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new { error = exception.Message });
+        }
+    }
+
     [HttpPost]
     public async Task<ActionResult<SaleResponse>> Create(
         [FromBody] CreateSaleRequest request,
@@ -54,6 +91,8 @@ public sealed class SalesController(
                     request.CashierShiftId,
                     UserId(),
                     request.CustomerId,
+                    request.RewardClaimIds ?? [],
+                    request.RewardReservationId,
                     request.DiscountAmount,
                     request.DiscountReason ?? string.Empty,
                     request.Lines
@@ -68,6 +107,10 @@ public sealed class SalesController(
                         .ToList()),
                 cancellationToken);
 
+            var earnedPoints = await db.LoyaltyTransactions.AsNoTracking()
+                .Where(transaction => transaction.SaleId == sale.Id)
+                .Select(transaction => (int?)transaction.Points)
+                .FirstOrDefaultAsync(cancellationToken) ?? 0;
             var response = new SaleResponse(
                 sale.Id,
                 sale.SaleNumber,
@@ -77,12 +120,20 @@ public sealed class SalesController(
                 sale.Status,
                 sale.DiscountAmount,
                 sale.TotalAmount,
+                earnedPoints,
+                sale.RewardName,
+                sale.RewardDiscountAmount,
+                sale.PromotionDiscountAmount,
                 sale.Lines
                     .Select(line => new SaleLineResponse(
                         line.ProductId,
                         line.Quantity,
                         line.UnitPrice,
-                        line.LineTotal))
+                        line.LineTotal,
+                        line.PromotionId,
+                        line.PromotionName,
+                        line.PromotionDiscountPerUnit,
+                        line.PromotionDiscountAmount))
                     .ToList(),
                 sale.Payments
                     .Select(payment => new SalePaymentResponse(
@@ -96,6 +147,13 @@ public sealed class SalesController(
         catch (ArgumentException exception)
         {
             return BadRequest(new { error = exception.Message });
+        }
+        catch (DbUpdateException)
+        {
+            return Conflict(new
+            {
+                error = "The sale could not be saved because another request changed the same stock or reward. Review the sale and try again."
+            });
         }
     }
 
@@ -162,7 +220,7 @@ public sealed class SalesController(
             : await (from payment in db.SalePayments.AsNoTracking()
                 join sale in db.Sales.AsNoTracking() on payment.SaleId equals sale.Id
                 where sale.CashierShiftId.HasValue && shiftIds.Contains(sale.CashierShiftId.Value) &&
-                      sale.Status == "Completed" && payment.Method == PaymentMethod.Cash
+                      (sale.Status == "Completed" || sale.Status == "Discounted") && payment.Method == PaymentMethod.Cash
                 group payment by sale.CashierShiftId!.Value into paymentsByShift
                 select new { ShiftId = paymentsByShift.Key, Amount = paymentsByShift.Sum(item => item.Amount) })
                 .ToDictionaryAsync(item => item.ShiftId, item => item.Amount, cancellationToken);
@@ -236,10 +294,186 @@ public sealed class SalesController(
     }
 
     [HttpGet("customers")]
-    public async Task<ActionResult<IReadOnlyList<SalesCustomerOption>>> GetCustomers(CancellationToken cancellationToken) =>
-        Ok(await db.Customers.AsNoTracking().OrderBy(item => item.Name)
+    public async Task<ActionResult<IReadOnlyList<SalesCustomerOption>>> GetCustomers(
+        [FromQuery] string? search,
+        CancellationToken cancellationToken)
+    {
+        var query = db.Customers.AsNoTracking();
+        var term = search?.Trim();
+        if (!string.IsNullOrEmpty(term))
+        {
+            query = query.Where(item => item.Name.Contains(term) ||
+                (item.Phone != null && item.Phone.Contains(term)) ||
+                (item.Email != null && item.Email.Contains(term)));
+        }
+
+        return Ok(await query.OrderBy(item => item.Name)
             .Select(item => new SalesCustomerOption(item.Id, item.Name, item.Phone, item.Email))
-            .Take(1000).ToListAsync(cancellationToken));
+            .Take(string.IsNullOrEmpty(term) ? 200 : 50)
+            .ToListAsync(cancellationToken));
+    }
+
+    /// <summary>
+    /// The cashier's view of one customer: the live points balance and only the reward claims
+    /// that have not been used yet. Tenant isolation comes from the tenant database itself.
+    /// </summary>
+    [HttpGet("customers/{id:guid}/loyalty")]
+    public async Task<ActionResult<CashierLoyaltySummary>> GetCustomerLoyalty(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Ok(await loyaltyService.GetCashierSummaryAsync(id, cancellationToken));
+        }
+        catch (ArgumentException exception)
+        {
+            return NotFound(new { error = exception.Message });
+        }
+    }
+
+    [HttpPost("customers/{id:guid}/reward-reservations")]
+    public async Task<ActionResult<CashierLoyaltySummary>> ReserveCustomerRewards(
+        Guid id,
+        [FromBody] ReserveCustomerRewardsRequest request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Ok(await loyaltyService.ReserveClaimsAsync(
+                id, request.ClaimIds ?? [], request.ReservationId, UserId(), cancellationToken));
+        }
+        catch (ArgumentException exception)
+        {
+            return Conflict(new { error = exception.Message });
+        }
+        catch (DbUpdateException)
+        {
+            return Conflict(new { error = "One or more rewards changed while they were being applied. Refresh the list and try again." });
+        }
+    }
+
+    [HttpPost("reward-reservations/{reservationId:guid}/release")]
+    public async Task<IActionResult> ReleaseCustomerRewards(
+        Guid reservationId,
+        CancellationToken cancellationToken)
+    {
+        await loyaltyService.ReleaseReservationAsync(reservationId, UserId(), cancellationToken);
+        return NoContent();
+    }
+
+    /// <summary>
+    /// The cashier's requests to void, refund or discount a completed sale. Raising one changes
+    /// nothing about the sale; it waits for the branch's manager.
+    /// </summary>
+    [HttpGet("approval-types")]
+    public ActionResult<IReadOnlyList<SaleApprovalTypeInfo>> GetApprovalTypes() =>
+        Ok(SaleApprovalService.RequestTypes);
+
+    [HttpGet("approval-requests")]
+    public async Task<ActionResult<IReadOnlyList<SaleApprovalRow>>> GetApprovalRequests(
+        [FromQuery] Guid branchId,
+        CancellationToken cancellationToken)
+    {
+        if (!await IsAllowedBranchAsync(branchId, cancellationToken)) return Forbid();
+        return Ok(await saleApprovals.GetAsync(branchId, status: null, cancellationToken));
+    }
+
+    [HttpGet("approval-requests/{id:guid}")]
+    public async Task<ActionResult<SaleApprovalDetail>> GetApprovalRequest(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        var request = await db.SaleApprovalRequests.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+        if (request is null) return NotFound(new { error = "Request not found." });
+        if (!await IsAllowedBranchAsync(request.BranchId, cancellationToken)) return Forbid();
+        var detail = await saleApprovals.GetDetailAsync(id, request.BranchId, cancellationToken);
+        return detail is null ? NotFound(new { error = "Request not found." }) : Ok(detail);
+    }
+
+    [HttpGet("{id:guid}/approval-requests")]
+    public async Task<ActionResult<IReadOnlyList<SaleApprovalRow>>> GetSaleApprovalRequests(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        var sale = await db.Sales.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+        if (sale is null) return NotFound(new { error = "Sale not found." });
+        if (!await IsAllowedBranchAsync(sale.BranchId, cancellationToken)) return Forbid();
+        return Ok(await saleApprovals.GetForSaleAsync(id, sale.BranchId, cancellationToken));
+    }
+
+    [HttpPost("approval-requests")]
+    public async Task<ActionResult<SaleApprovalRow>> CreateApprovalRequest(
+        [FromBody] CreateSaleApprovalRequest request,
+        CancellationToken cancellationToken)
+    {
+        var sale = await db.Sales.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == request.SaleId, cancellationToken);
+        if (sale is null) return NotFound(new { error = "Sale not found." });
+        if (!await IsAllowedBranchAsync(sale.BranchId, cancellationToken)) return Forbid();
+
+        try
+        {
+            var created = await saleApprovals.CreateAsync(
+                new CreateSaleApprovalCommand(
+                    sale.Id,
+                    sale.BranchId,
+                    request.RequestType,
+                    request.SaleLineId,
+                    request.Quantity,
+                    request.RequestedAmount,
+                    request.Reason,
+                    UserId()),
+                cancellationToken);
+            return StatusCode(StatusCodes.Status201Created, new
+            {
+                created.Id,
+                created.Number,
+                created.RequestType,
+                created.Status,
+                created.RequestedAtUtc
+            });
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new { error = exception.Message });
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = exception.Message });
+        }
+    }
+
+    [HttpPost("approval-requests/{id:guid}/cancel")]
+    public async Task<IActionResult> CancelApprovalRequest(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        var request = await db.SaleApprovalRequests.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+        if (request is null) return NotFound(new { error = "Request not found." });
+        if (!await IsAllowedBranchAsync(request.BranchId, cancellationToken)) return Forbid();
+
+        try
+        {
+            await saleApprovals.CancelAsync(id, request.BranchId, UserId(), cancellationToken);
+            return NoContent();
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = exception.Message });
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new { error = exception.Message });
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Conflict(new { error = exception.Message });
+        }
+    }
 
     [HttpGet("holds")]
     public async Task<ActionResult<IReadOnlyList<HeldSaleSummary>>> GetHolds(
@@ -379,8 +613,29 @@ public sealed class SalesController(
             join product in db.Products.AsNoTracking() on line.ProductId equals product.Id
             where line.SaleId == sale.Id
             orderby product.Sku
-            select new SaleDetailLine(product.Sku, product.Name, product.Color, product.Size,
-                line.Quantity, line.UnitPrice, line.LineTotal)).ToListAsync(cancellationToken);
+            select new SaleDetailLine(line.Id, product.Sku, product.Name, product.Color, product.Size,
+                line.Quantity, line.UnitPrice, line.LineTotal, line.PromotionName,
+                line.PromotionDiscountPerUnit, line.PromotionDiscountAmount, 0, line.Quantity)).ToListAsync(cancellationToken);
+        var refundedByLine = await (from returned in db.SaleReturnLines.AsNoTracking()
+                                    join saleReturn in db.SaleReturns.AsNoTracking()
+                                        on returned.SaleReturnId equals saleReturn.Id
+                                    where saleReturn.SaleId == sale.Id
+                                    group returned by returned.SaleLineId into grouped
+                                    select new { SaleLineId = grouped.Key, Quantity = grouped.Sum(item => item.Quantity) })
+            .ToDictionaryAsync(item => item.SaleLineId, item => item.Quantity, cancellationToken);
+        if (refundedByLine.Count > 0)
+        {
+            lines = lines.Select(line =>
+            {
+                var refunded = Math.Min(line.Quantity, refundedByLine.GetValueOrDefault(line.Id));
+                return line with
+                {
+                    RefundedQuantity = refunded,
+                    RemainingQuantity = line.Quantity - refunded
+                };
+            }).ToList();
+        }
+
         var payments = await db.SalePayments.AsNoTracking().Where(item => item.SaleId == sale.Id)
             .OrderBy(item => item.PaidAtUtc)
             .Select(item => new SalePaymentResponse(item.Method, item.Amount, item.PaidAtUtc))
@@ -472,7 +727,9 @@ public sealed class SalesController(
     private async Task<decimal> GetCashSalesAsync(Guid shiftId, CancellationToken cancellationToken) =>
         await (from payment in db.SalePayments.AsNoTracking()
             join sale in db.Sales.AsNoTracking() on payment.SaleId equals sale.Id
-            where sale.CashierShiftId == shiftId && sale.Status == "Completed" && payment.Method == PaymentMethod.Cash
+            where sale.CashierShiftId == shiftId &&
+                  (sale.Status == "Completed" || sale.Status == "Discounted") &&
+                  payment.Method == PaymentMethod.Cash
             select (decimal?)payment.Amount).SumAsync(cancellationToken) ?? 0m;
 }
 
@@ -480,12 +737,20 @@ public sealed record CreateSaleRequest(
     Guid BranchId,
     Guid CashierShiftId,
     Guid? CustomerId,
+    IReadOnlyList<Guid>? RewardClaimIds,
+    Guid? RewardReservationId,
     decimal DiscountAmount,
     string? DiscountReason,
     IReadOnlyList<CreateSaleLineRequest>? Lines,
     IReadOnlyList<CreateSalePaymentRequest>? Payments);
 
+public sealed record ReserveCustomerRewardsRequest(Guid ReservationId, IReadOnlyList<Guid>? ClaimIds);
+
 public sealed record CreateSaleLineRequest(Guid ProductId, int Quantity);
+public sealed record PromotionQuoteRequest(Guid BranchId, Guid? CustomerId, IReadOnlyList<CreateSaleLineRequest>? Lines);
+public sealed record PromotionLineQuoteResponse(Guid ProductId, int Quantity, decimal UnitPrice,
+    Guid? PromotionId, string? PromotionName, string? DiscountType, decimal DiscountValue,
+    decimal DiscountPerUnit, decimal DiscountAmount, decimal LineTotal);
 public sealed record CreateSalePaymentRequest(PaymentMethod Method, decimal Amount);
 
 public sealed record SaleResponse(
@@ -497,6 +762,10 @@ public sealed record SaleResponse(
     string Status,
     decimal DiscountAmount,
     decimal TotalAmount,
+    int EarnedPoints,
+    string? RewardName,
+    decimal RewardDiscountAmount,
+    decimal PromotionDiscountAmount,
     IReadOnlyList<SaleLineResponse> Lines,
     IReadOnlyList<SalePaymentResponse> Payments);
 
@@ -504,7 +773,11 @@ public sealed record SaleLineResponse(
     Guid ProductId,
     int Quantity,
     decimal UnitPrice,
-    decimal LineTotal);
+    decimal LineTotal,
+    Guid? PromotionId,
+    string? PromotionName,
+    decimal PromotionDiscountPerUnit,
+    decimal PromotionDiscountAmount);
 
 public sealed record SalePaymentResponse(
     PaymentMethod Method,
@@ -531,6 +804,16 @@ public sealed record SaleHistoryItem(Guid Id, string SaleNumber, DateTime Occurr
 public sealed record SaleDetailResponse(Guid Id, string SaleNumber, Guid BranchId, DateTime OccurredAtUtc,
     string Status, decimal DiscountAmount, string DiscountReason, decimal TotalAmount,
     IReadOnlyList<SaleDetailLine> Lines, IReadOnlyList<SalePaymentResponse> Payments);
-public sealed record SaleDetailLine(string Sku, string ProductName, string Color, string Size,
-    int Quantity, decimal UnitPrice, decimal LineTotal);
+public sealed record SaleDetailLine(Guid Id, string Sku, string ProductName, string Color, string Size,
+    int Quantity, decimal UnitPrice, decimal LineTotal, string? PromotionName,
+    decimal PromotionDiscountPerUnit, decimal PromotionDiscountAmount,
+    int RefundedQuantity, int RemainingQuantity);
 public sealed record BranchAvailability(Guid BranchId, string BranchName, int QuantityOnHand);
+
+public sealed record CreateSaleApprovalRequest(
+    Guid SaleId,
+    string? RequestType,
+    Guid? SaleLineId,
+    int Quantity,
+    decimal RequestedAmount,
+    string? Reason);

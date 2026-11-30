@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using ThreadFlow.Domain.Modules.Crm;
+using ThreadFlow.Domain.Modules.Sales;
 using ThreadFlow.Infrastructure.data.Master;
 using ThreadFlow.Infrastructure.data.Tenant;
 using ThreadFlow.Infrastructure.Tenancy;
@@ -22,8 +23,23 @@ public sealed record LoyaltyRewardView(
     string Name,
     string? Description,
     int PointsCost,
+    decimal DiscountAmount,
     bool IsActive,
     DateTime UpdatedAtUtc);
+
+public sealed record LoyaltyClaimView(
+    Guid Id,
+    string RewardName,
+    decimal DiscountAmount,
+    int PointsCost,
+    DateTime CreatedAtUtc,
+    string Status);
+
+public sealed record CashierLoyaltySummary(
+    Guid CustomerId,
+    string CustomerName,
+    int Balance,
+    IReadOnlyList<LoyaltyClaimView> Claims);
 
 public sealed record LoyaltyPolicyView(
     bool EarningEnabled,
@@ -40,7 +56,12 @@ public sealed record LoyaltySummary(
     IReadOnlyList<LoyaltyTransactionView> Transactions,
     IReadOnlyList<LoyaltyRewardView> Rewards);
 
-public sealed record LoyaltyRewardInput(string? Name, string? Description, int PointsCost, bool IsActive);
+public sealed record LoyaltyRewardInput(
+    string? Name,
+    string? Description,
+    int PointsCost,
+    decimal DiscountAmount,
+    bool IsActive);
 
 public sealed record AwardFromSalesResult(int AwardedPoints, int SalesCount, int Balance);
 
@@ -57,6 +78,10 @@ public sealed class LoyaltyService(
     private const string ManualSource = "Manual adjustment";
     private const string SaleSource = "Sale";
     private const string RewardSource = "Reward";
+
+    // A claim held by an unfinished sale returns to the customer when that reservation is older
+    // than this. It keeps a crashed till from hiding a reward for good.
+    private static readonly TimeSpan ReservationLifetime = TimeSpan.FromHours(8);
 
     public async Task<LoyaltySummary> GetSummaryAsync(
         Guid customerId,
@@ -93,6 +118,127 @@ public sealed class LoyaltyService(
 
     public Task<LoyaltyPolicyView> GetPolicyAsync(CancellationToken cancellationToken = default) =>
         GetPolicyViewAsync(cancellationToken);
+
+    /// <summary>
+    /// What the cashier may offer this customer: their balance and only the claims that have not
+    /// been used by a sale. The points total is read from the account, never from the client.
+    /// </summary>
+    public async Task<CashierLoyaltySummary> GetCashierSummaryAsync(
+        Guid customerId,
+        CancellationToken cancellationToken = default)
+    {
+        await ReleaseExpiredReservationsAsync(cancellationToken);
+
+        var customer = await FindCustomerAsync(customerId, cancellationToken);
+        var balance = await db.LoyaltyAccounts.AsNoTracking()
+            .Where(account => account.CustomerId == customerId)
+            .Select(account => (int?)account.PointsBalance)
+            .FirstOrDefaultAsync(cancellationToken) ?? 0;
+        var claims = await db.LoyaltyRewardClaims.AsNoTracking()
+            .Where(claim => claim.CustomerId == customerId &&
+                claim.Status == LoyaltyRewardClaim.AvailableStatus)
+            .OrderBy(claim => claim.DiscountAmount)
+            .ThenBy(claim => claim.CreatedAtUtc)
+            .Take(200)
+            .Select(claim => new LoyaltyClaimView(
+                claim.Id,
+                claim.RewardName,
+                claim.DiscountAmount,
+                claim.PointsCost,
+                claim.CreatedAtUtc,
+                claim.Status))
+            .ToListAsync(cancellationToken);
+
+        return new CashierLoyaltySummary(customer.Id, customer.Name, balance, claims);
+    }
+
+    /// <summary>
+    /// Holds the chosen claims for one unfinished sale. A claim becomes invisible to every other
+    /// till at once, so two cashiers cannot promise the same reward; the API still checks the
+    /// reservation again when the sale is completed.
+    /// </summary>
+    public async Task<CashierLoyaltySummary> ReserveClaimsAsync(
+        Guid customerId,
+        IReadOnlyCollection<Guid> claimIds,
+        Guid reservationId,
+        Guid? userId,
+        CancellationToken cancellationToken = default)
+    {
+        if (reservationId == Guid.Empty)
+            throw new ArgumentException("The sale reservation is missing. Reopen Customer & rewards and try again.");
+
+        var ids = claimIds.Distinct().ToList();
+        if (ids.Count == 0)
+            throw new ArgumentException("Choose at least one reward to apply.");
+
+        await FindCustomerAsync(customerId, cancellationToken);
+        await ReleaseExpiredReservationsAsync(cancellationToken);
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var now = DateTime.UtcNow;
+        var reserved = await db.LoyaltyRewardClaims
+            .Where(claim => ids.Contains(claim.Id) &&
+                claim.CustomerId == customerId &&
+                (claim.Status == LoyaltyRewardClaim.AvailableStatus ||
+                    (claim.Status == LoyaltyRewardClaim.ReservedStatus &&
+                        claim.ReservationId == reservationId &&
+                        claim.ReservedByUserId == userId)))
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(claim => claim.Status, LoyaltyRewardClaim.ReservedStatus)
+                .SetProperty(claim => claim.ReservationId, reservationId)
+                .SetProperty(claim => claim.ReservedAtUtc, now)
+                .SetProperty(claim => claim.ReservedByUserId, userId),
+                cancellationToken);
+
+        if (reserved != ids.Count)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw new ArgumentException(
+                "One or more rewards are already on another sale. Refresh the customer's rewards and choose again.");
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return await GetCashierSummaryAsync(customerId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Puts every claim held by one unfinished sale back into the customer's available list.
+    /// Called when the cashier clears the sale, removes the customer or takes a reward off.
+    /// </summary>
+    public async Task ReleaseReservationAsync(
+        Guid reservationId,
+        Guid? userId,
+        CancellationToken cancellationToken = default)
+    {
+        if (reservationId == Guid.Empty)
+            return;
+
+        await db.LoyaltyRewardClaims
+            .Where(claim => claim.ReservationId == reservationId &&
+                claim.Status == LoyaltyRewardClaim.ReservedStatus &&
+                (userId == null || claim.ReservedByUserId == userId))
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(claim => claim.Status, LoyaltyRewardClaim.AvailableStatus)
+                .SetProperty(claim => claim.ReservationId, (Guid?)null)
+                .SetProperty(claim => claim.ReservedAtUtc, (DateTime?)null)
+                .SetProperty(claim => claim.ReservedByUserId, (Guid?)null),
+                cancellationToken);
+    }
+
+    /// <summary>Returns claims whose sale never finished, for example because the till closed.</summary>
+    public Task ReleaseExpiredReservationsAsync(CancellationToken cancellationToken = default)
+    {
+        var cutoff = DateTime.UtcNow.Subtract(ReservationLifetime);
+        return db.LoyaltyRewardClaims
+            .Where(claim => claim.Status == LoyaltyRewardClaim.ReservedStatus &&
+                claim.ReservedAtUtc != null && claim.ReservedAtUtc < cutoff)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(claim => claim.Status, LoyaltyRewardClaim.AvailableStatus)
+                .SetProperty(claim => claim.ReservationId, (Guid?)null)
+                .SetProperty(claim => claim.ReservedAtUtc, (DateTime?)null)
+                .SetProperty(claim => claim.ReservedByUserId, (Guid?)null),
+                cancellationToken);
+    }
 
     public async Task<LoyaltyPolicyView> SavePolicyAsync(
         bool earningEnabled,
@@ -175,13 +321,29 @@ public sealed class LoyaltyService(
         if (reward.PointsCost <= 0)
             throw new ArgumentException("The selected reward has no points cost.");
 
+        if (reward.DiscountAmount <= 0)
+            throw new ArgumentException("The selected reward has no discount value.");
+
         var account = await EnsureAccountAsync(customerId, cancellationToken);
         if (account.PointsBalance < reward.PointsCost)
             throw new ArgumentException(
                 $"The customer has {account.PointsBalance:N0} points; {reward.Name} costs {reward.PointsCost:N0}.");
 
+        // The redemption creates the one claim the cashier can later apply. Its values are copied
+        // so a later catalogue edit cannot change what the customer already paid for.
+        var claim = new LoyaltyRewardClaim
+        {
+            CustomerId = customerId,
+            RewardId = reward.Id,
+            RewardName = reward.Name,
+            PointsCost = reward.PointsCost,
+            DiscountAmount = reward.DiscountAmount,
+            CreatedByUserId = userId
+        };
+        db.LoyaltyRewardClaims.Add(claim);
+
         Apply(account, LoyaltyTransactionType.Redeemed, -reward.PointsCost, RewardSource,
-            reward.Name, null, null, reward.Id, userId);
+            reward.Name, null, null, reward.Id, userId, claim.Id);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
@@ -220,34 +382,61 @@ public sealed class LoyaltyService(
 
         await using var transaction = await db.Database.BeginTransactionAsync(
             System.Data.IsolationLevel.Serializable, cancellationToken);
-        var account = await EnsureAccountAsync(customerId, cancellationToken);
-        var alreadyAwarded = await db.LoyaltyTransactions.AsNoTracking()
-            .Where(item => item.CustomerId == customerId && item.SaleId != null)
-            .Select(item => item.SaleId!.Value)
-            .ToListAsync(cancellationToken);
 
         var awardedPoints = 0;
         var awardedSales = 0;
-        foreach (var sale in sales.Where(sale => !alreadyAwarded.Contains(sale.Id)))
+        foreach (var sale in sales)
         {
-            var calculatedPoints = Math.Floor(sale.TotalAmount * policy.PointsPerCurrencyUnit);
-            if (calculatedPoints > int.MaxValue)
-                throw new ArgumentException($"Sale {sale.SaleNumber} would exceed the supported points limit.");
-
-            var points = (int)calculatedPoints;
+            var points = await AwardSaleAsync(sale, userId, cancellationToken);
             if (points <= 0)
                 continue;
 
-            Apply(account, LoyaltyTransactionType.Earned, points, SaleSource,
-                sale.SaleNumber, null, sale.Id, null, userId);
             awardedPoints += points;
             awardedSales++;
         }
 
-        await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        return new AwardFromSalesResult(awardedPoints, awardedSales, account.PointsBalance);
+        var balance = await db.LoyaltyAccounts.AsNoTracking()
+            .Where(account => account.CustomerId == customerId)
+            .Select(account => (int?)account.PointsBalance)
+            .FirstOrDefaultAsync(cancellationToken) ?? 0;
+        return new AwardFromSalesResult(awardedPoints, awardedSales, balance);
+    }
+
+    /// <summary>
+    /// Awards points for one completed sale, using the recorded policy. It is safe to call more
+    /// than once: the unique filtered index on SaleId, plus the existence check here, means a sale
+    /// can only ever earn once. A missing or disabled policy simply awards nothing.
+    /// </summary>
+    public async Task<int> AwardSaleAsync(
+        Sale sale,
+        Guid? userId,
+        CancellationToken cancellationToken = default)
+    {
+        if (sale.CustomerId is not Guid customerId || sale.Status != "Completed")
+            return 0;
+
+        var policy = await db.LoyaltyPolicies.AsNoTracking().FirstOrDefaultAsync(cancellationToken);
+        if (policy is null || !policy.EarningEnabled)
+            return 0;
+        if (sale.TotalAmount < policy.MinimumSaleAmount)
+            return 0;
+        if (await db.LoyaltyTransactions.AsNoTracking()
+                .AnyAsync(transaction => transaction.SaleId == sale.Id, cancellationToken))
+            return 0;
+
+        var calculatedPoints = Math.Floor(sale.TotalAmount * policy.PointsPerCurrencyUnit);
+        if (calculatedPoints <= 0)
+            return 0;
+        if (calculatedPoints > int.MaxValue)
+            throw new ArgumentException($"Sale {sale.SaleNumber} would exceed the supported points limit.");
+
+        var account = await EnsureAccountAsync(customerId, cancellationToken);
+        Apply(account, LoyaltyTransactionType.Earned, (int)calculatedPoints, SaleSource,
+            sale.SaleNumber, null, sale.Id, null, userId);
+        await db.SaveChangesAsync(cancellationToken);
+        return (int)calculatedPoints;
     }
 
     public async Task<List<LoyaltyRewardView>> GetRewardsAsync(CancellationToken cancellationToken = default) =>
@@ -264,7 +453,7 @@ public sealed class LoyaltyService(
         Guid? userId,
         CancellationToken cancellationToken = default)
     {
-        var (name, description, cost) = NormalizeReward(input);
+        var (name, description, cost, discount) = NormalizeReward(input);
         await EnsureRewardNameAvailableAsync(name, null, cancellationToken);
 
         var reward = new LoyaltyReward
@@ -272,6 +461,7 @@ public sealed class LoyaltyService(
             Name = name,
             Description = description,
             PointsCost = cost,
+            DiscountAmount = discount,
             IsActive = input.IsActive,
             CreatedByUserId = userId
         };
@@ -286,7 +476,7 @@ public sealed class LoyaltyService(
         Guid? userId,
         CancellationToken cancellationToken = default)
     {
-        var (name, description, cost) = NormalizeReward(input);
+        var (name, description, cost, discount) = NormalizeReward(input);
         var reward = await db.LoyaltyRewards.SingleOrDefaultAsync(item => item.Id == rewardId, cancellationToken)
             ?? throw new ArgumentException("The selected reward does not exist.");
 
@@ -294,6 +484,7 @@ public sealed class LoyaltyService(
         reward.Name = name;
         reward.Description = description;
         reward.PointsCost = cost;
+        reward.DiscountAmount = discount;
         reward.IsActive = input.IsActive;
         reward.UpdatedAtUtc = DateTime.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
@@ -350,7 +541,8 @@ public sealed class LoyaltyService(
         string? reason,
         Guid? saleId,
         Guid? rewardId,
-        Guid? userId)
+        Guid? userId,
+        Guid? rewardClaimId = null)
     {
         var computedBalance = (long)account.PointsBalance + points;
         if (computedBalance > int.MaxValue)
@@ -373,6 +565,7 @@ public sealed class LoyaltyService(
             Reason = reason,
             SaleId = saleId,
             RewardId = rewardId,
+            RewardClaimId = rewardClaimId,
             PerformedByUserId = userId,
             OccurredAtUtc = DateTime.UtcNow
         });
@@ -411,9 +604,11 @@ public sealed class LoyaltyService(
             transaction.PerformedByUserId is Guid userId && names.TryGetValue(userId, out var name) ? name : null);
 
     private static LoyaltyRewardView ToView(LoyaltyReward reward) =>
-        new(reward.Id, reward.Name, reward.Description, reward.PointsCost, reward.IsActive, reward.UpdatedAtUtc);
+        new(reward.Id, reward.Name, reward.Description, reward.PointsCost, reward.DiscountAmount,
+            reward.IsActive, reward.UpdatedAtUtc);
 
-    private static (string Name, string? Description, int PointsCost) NormalizeReward(LoyaltyRewardInput input)
+    private static (string Name, string? Description, int PointsCost, decimal DiscountAmount)
+        NormalizeReward(LoyaltyRewardInput input)
     {
         var name = input.Name?.Trim() ?? string.Empty;
         if (name.Length == 0)
@@ -422,12 +617,14 @@ public sealed class LoyaltyService(
             throw new ArgumentException("The reward name must be 120 characters or fewer.");
         if (input.PointsCost <= 0 || input.PointsCost > 1_000_000)
             throw new ArgumentException("The points cost must be between 1 and 1,000,000.");
+        if (input.DiscountAmount <= 0 || input.DiscountAmount > 1_000_000)
+            throw new ArgumentException("The reward's discount must be between 0.01 and 1,000,000.");
 
         var description = string.IsNullOrWhiteSpace(input.Description) ? null : input.Description.Trim();
         if (description is { Length: > 500 })
             throw new ArgumentException("The reward description must be 500 characters or fewer.");
 
-        return (name, description, input.PointsCost);
+        return (name, description, input.PointsCost, decimal.Round(input.DiscountAmount, 2));
     }
 
     private async Task EnsureRewardNameAvailableAsync(

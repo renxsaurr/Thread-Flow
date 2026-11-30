@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ThreadFlow.Api.Authentication;
+using ThreadFlow.Api.Modules.ManagementApprovalsReporting;
 using ThreadFlow.Api.Tenancy;
 using ThreadFlow.Domain.Modules.Management;
 using ThreadFlow.Infrastructure.Tenancy;
@@ -17,7 +18,8 @@ public sealed class TenantBranchesController(
     TenantDbContext tenantDb,
     MasterDbContext masterDb,
     ICurrentTenantContext currentTenant,
-    TenantBranchAssignmentService branchAssignments) : ControllerBase
+    TenantBranchAssignmentService branchAssignments,
+    BranchManagerAssignmentService managerAssignments) : ControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<TenantBranchDto>>> GetAll(
@@ -63,6 +65,12 @@ public sealed class TenantBranchesController(
         if (validationError is not null)
             return BadRequest(new { error = validationError });
 
+        // A new branch is active, so it must open with its manager already in place. The branch
+        // and its assignment live in different databases, so the branch is removed again if the
+        // master-database assignment cannot be made.
+        if (request.ManagerUserId is not Guid managerUserId)
+            return BadRequest(new { error = "Choose the Branch Manager for the new branch." });
+
         var branch = new Branch
         {
             Code = request.Code.Trim().ToUpperInvariant(),
@@ -78,6 +86,22 @@ public sealed class TenantBranchesController(
         catch (DbUpdateException)
         {
             return Conflict(new { error = "That branch code is already in use." });
+        }
+
+        try
+        {
+            await managerAssignments.AssignAsync(
+                branch.Id,
+                managerUserId,
+                Guid.TryParse(User.FindFirst("sub")?.Value, out var actorId) ? actorId : null,
+                "Assigned when the branch was created.",
+                cancellationToken);
+        }
+        catch (ArgumentException exception)
+        {
+            tenantDb.Branches.Remove(branch);
+            await tenantDb.SaveChangesAsync(cancellationToken);
+            return BadRequest(new { error = exception.Message });
         }
 
         return CreatedAtAction(nameof(GetAll), new TenantBranchDto(
@@ -143,6 +167,15 @@ public sealed class TenantBranchesController(
             return BadRequest(new { error = "At least one branch must remain active." });
         }
 
+        if (request.IsActive && !branch.IsActive &&
+            !await managerAssignments.HasActiveManagerAsync(branch.Id, cancellationToken))
+        {
+            return Conflict(new
+            {
+                error = $"{branch.Name} needs an assigned Branch Manager before it can be activated."
+            });
+        }
+
         branch.IsActive = request.IsActive;
         await tenantDb.SaveChangesAsync(cancellationToken);
         return NoContent();
@@ -175,5 +208,5 @@ public sealed class TenantBranchesController(
 }
 
 public sealed record TenantBranchDto(Guid Id, string Code, string Name, bool IsActive);
-public sealed record SaveTenantBranchRequest(string Code, string Name);
+public sealed record SaveTenantBranchRequest(string Code, string Name, Guid? ManagerUserId = null);
 public sealed record SetTenantBranchStatusRequest(bool IsActive);

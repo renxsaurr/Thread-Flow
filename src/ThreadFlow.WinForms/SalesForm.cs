@@ -114,6 +114,7 @@ public sealed class SalesForm : Form
     private readonly RoundedButton _addButton = MakePrimaryButton("Add to sale");
     private readonly Label _stockHintLabel = new();
     private readonly LinkButton _otherBranchStockLink = new("Other branches");
+    private readonly LinkButton _customerRewardsLink = new("Customer & rewards");
     private readonly RowListBox _cartList = new();
     private readonly Label _cartCountLabel = new();
     private readonly LinkButton _clearSaleButton = new("Clear all");
@@ -125,9 +126,10 @@ public sealed class SalesForm : Form
     private readonly Label _paymentAmountCaption = new();
     private readonly RoundedButton _addPaymentButton = MakeSecondaryButton("Add payment");
     private readonly RowListBox _paymentsList = new();
-    private readonly Label _paymentsCountLabel = new();
     private readonly EmptyState _paymentsEmpty = new(EmptyIcon.Card, "No payments yet", "Add a payment to cover the total.");
+    private readonly Label _customerSummaryLabel = new();
     private readonly Label _totalLabel = new();
+    private readonly Label _rewardDiscountLabel = new();
     private readonly Label _paidLabel = new();
     private readonly Label _remainingCaption = new();
     private readonly Label _remainingLabel = new();
@@ -143,6 +145,7 @@ public sealed class SalesForm : Form
     private readonly Label _historyHint = new();
     private readonly RoundedButton _historyRefreshButton = MakeSecondaryButton("Refresh");
     private readonly RoundedButton _historyReceiptButton = MakePrimaryButton("View receipt");
+    private readonly RoundedButton _historyRequestButton = MakeSecondaryButton("Request approval");
 
     // Cashier shift history page: branch-wide register sessions and their closing reconciliation.
     private readonly Panel _shiftHistoryBody = new();
@@ -179,12 +182,21 @@ public sealed class SalesForm : Form
     // The header search looks products up on the server, so it waits for a short pause in typing.
     private readonly System.Windows.Forms.Timer _searchDebounce = new() { Interval = 350 };
     private int _loadRequestId;
+    private int _promotionQuoteRequestId;
+    private bool _promotionQuotePending;
+    private bool _promotionQuoteFailed;
 
     private readonly List<CartLine> _cart = [];
     private readonly List<PaymentEntry> _payments = [];
     private bool _isLoadingBranches;
     private Guid? _loadedBranchId;
     private CashierShiftDto? _cashierShift;
+
+    // Rewards stay reserved for this unfinished sale until it completes or is cleared.
+    private SalesCustomerDto? _selectedCustomer;
+    private CashierLoyaltyDto? _customerLoyalty;
+    private readonly List<LoyaltyClaimDto> _appliedClaims = [];
+    private Guid? _rewardReservationId;
 
     // The account card that drops down from the avatar in the header.
     private string _accountEmail = string.Empty;
@@ -566,6 +578,13 @@ public sealed class SalesForm : Form
         _historyReceiptButton.Enabled = false;
         _historyReceiptButton.Click += async (_, _) => await ShowSelectedReceiptAsync();
 
+        // A cashier cannot void, refund or discount a completed sale alone: the request goes to
+        // the branch's manager, who decides it in their own workspace.
+        _historyRequestButton.Size = new Size(156, ButtonHeight);
+        _historyRequestButton.Margin = new Padding(12, 0, 0, 0);
+        _historyRequestButton.Enabled = false;
+        _historyRequestButton.Click += async (_, _) => await ShowSaleApprovalRequestDialogAsync();
+
         _historyRefreshButton.Size = new Size(110, ButtonHeight);
         _historyRefreshButton.Margin = new Padding(12, 0, 0, 0);
         _historyRefreshButton.Click += async (_, _) => await LoadSalesHistoryAsync();
@@ -581,7 +600,9 @@ public sealed class SalesForm : Form
             Padding = Padding.Empty,
             Anchor = AnchorStyles.Right
         };
-        footerButtons.Controls.AddRange([_historyReceiptButton, _historyRefreshButton]);
+        footerButtons.Controls.AddRange([
+            _historyReceiptButton, _historyRequestButton, _historyRefreshButton
+        ]);
 
         var footerTable = new TableLayoutPanel
         {
@@ -760,7 +781,11 @@ public sealed class SalesForm : Form
         };
 
         _historyGrid.SelectionChanged += (_, _) =>
+        {
             _historyReceiptButton.Enabled = _historyGrid.CurrentRow?.DataBoundItem is SaleHistoryDto;
+            _historyRequestButton.Enabled =
+                _historyGrid.CurrentRow?.DataBoundItem is SaleHistoryDto { Status: "Completed" };
+        };
         _historyGrid.CellDoubleClick += async (_, e) =>
         {
             if (e.RowIndex >= 0 && _historyGrid.Rows[e.RowIndex].DataBoundItem is SaleHistoryDto)
@@ -803,8 +828,8 @@ public sealed class SalesForm : Form
         _cartList.Content = item => item is CartLine line
             ? new RowContent(
                 line.Product.Name,
-                $"{line.Product.Color}, {line.Product.Size}  \u00b7  {TenantCurrencyFormatter.Format(line.Product.UnitPrice)} each",
-                TenantCurrencyFormatter.Format(line.Product.UnitPrice * line.Quantity),
+                CartLineSubtitle(line),
+                TenantCurrencyFormatter.Format((line.Product.UnitPrice - line.PromotionDiscountPerUnit) * line.Quantity),
                 line.Quantity)
             : default;
         _cartList.RowAction += CartList_RowAction;
@@ -824,9 +849,14 @@ public sealed class SalesForm : Form
         var back = CardFillColor;
         // The card is read top to bottom like a receipt: what is due, how it is being paid, what
         // has been taken, what is left, and then the one action that finishes the sale.
-        var section = MakeTable(back, [0], [22, 6, 50, 10, 15, 4, 32, 10, 15, 4, 36, 10, 15, 4, 0, 8, 1, 8, 34, 8, 42]);
+        var section = MakeTable(back, [0], [22, 4, 50, 6, 15, 2, 32, 6, 15, 2, 36, 6, 22, 2, 0, 6, 1, 6, 53, 6, 42]);
 
-        Place(section, NewLabel("Payment", SectionFont, Palette.TextPrimary.Color, ContentAlignment.MiddleLeft), 0, 0);
+        var paymentHeading = MakeTable(back, [0, 0], [22]);
+        Place(paymentHeading, NewLabel("Payment", SectionFont, Palette.TextPrimary.Color, ContentAlignment.MiddleLeft), 0, 0);
+        ConfigureLabel(_customerSummaryLabel, SubtitleFont, Palette.TextSecondary.Color, ContentAlignment.MiddleRight);
+        _customerSummaryLabel.Text = "Walk-in customer";
+        Place(paymentHeading, _customerSummaryLabel, 1, 0);
+        Place(section, paymentHeading, 0, 0);
 
         // ---- Total due: the one number the clerk reads out, plain on the card ----
 
@@ -878,11 +908,7 @@ public sealed class SalesForm : Form
 
         // ---- Payments taken so far: every one of them, in full view ----
 
-        var paymentsHeader = MakeTable(back, [0, 0], [15]);
-        Place(paymentsHeader, NewLabel("Payments", LabelFont, Palette.TextSecondary.Color, ContentAlignment.MiddleLeft), 0, 0);
-        ConfigureLabel(_paymentsCountLabel, SubtitleFont, Palette.TextSecondary.Color, ContentAlignment.MiddleRight);
-        Place(paymentsHeader, _paymentsCountLabel, 1, 0);
-        Place(section, paymentsHeader, 0, 12);
+        Place(section, NewLabel("Payments", LabelFont, Palette.TextSecondary.Color, ContentAlignment.MiddleLeft), 0, 12);
 
         _paymentsList.BackColor = CardFillColor;
         _paymentsList.FlatRows = true;
@@ -899,7 +925,7 @@ public sealed class SalesForm : Form
 
         Place(section, new Panel { BackColor = HairlineColor }, 0, 16);
 
-        var summary = MakeTable(back, [0, 0], [15, 19]);
+        var summary = MakeTable(back, [0, 0], [15, 19, 19]);
         Place(summary, NewLabel("Paid", SubtitleFont, Palette.TextSecondary.Color, ContentAlignment.MiddleLeft), 0, 0);
         ConfigureLabel(_remainingCaption, SubtitleFont, Palette.TextSecondary.Color, ContentAlignment.MiddleRight);
         Place(summary, _remainingCaption, 1, 0);
@@ -907,6 +933,11 @@ public sealed class SalesForm : Form
         Place(summary, _paidLabel, 0, 1);
         ConfigureLabel(_remainingLabel, RemainingFont, Palette.TextPrimary.Color, ContentAlignment.MiddleRight);
         Place(summary, _remainingLabel, 1, 1);
+
+        // The applied reward and its money value, so the discount and the total agree at a glance.
+        ConfigureLabel(_rewardDiscountLabel, LabelFont, OkColor, ContentAlignment.MiddleLeft);
+        _rewardDiscountLabel.Text = string.Empty;
+        Place(summary, _rewardDiscountLabel, 0, 2, 2);
         Place(section, summary, 0, 18);
 
         // ---- The main action ----
@@ -1400,22 +1431,32 @@ public sealed class SalesForm : Form
         if (_branchPicker.SelectedItem is not SalesBranchDto branch || _cart.Count == 0)
             return;
 
-        var customerName = PromptHeldSaleCustomerName(out var accepted);
-        if (!accepted) return;
+        string? customerName;
+        if (_selectedCustomer is null)
+        {
+            customerName = PromptHeldSaleCustomerName(out var accepted);
+            if (!accepted) return;
+        }
+        else
+        {
+            customerName = _selectedCustomer.Name;
+        }
 
         try
         {
+            await ReleaseAppliedRewardsAsync();
             var held = await _apiClient.HoldSaleAsync(new SaveHeldSaleDto(
-                branch.Id, null, customerName,
+                branch.Id, _selectedCustomer?.Id, customerName,
                 _cart.Select(line => new CreateSaleLineRequestDto(line.Product.Id, line.Quantity)).ToList()));
             _cart.Clear();
             _payments.Clear();
             _paymentsList.Items.Clear();
+            ResetCustomerSelection();
             RefreshCart();
             var customerLabel = customerName is null ? string.Empty : $" for {customerName}";
             _statusLabel.Text = $"Held sale{customerLabel} ({held.HoldNumber}). Stock is checked again when you resume and complete it.";
         }
-        catch (HttpRequestException exception)
+        catch (Exception exception)
         {
             MessageBox.Show(exception.Message, "Could not hold sale", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
@@ -1495,6 +1536,22 @@ public sealed class SalesForm : Form
                 _paymentsList.Items.Clear();
                 _products = catalog.Products.ToList();
                 SetProductChoices();
+                _appliedClaims.Clear();
+                _rewardReservationId = null;
+                if (resumed.CustomerId is Guid resumedCustomerId)
+                {
+                    _selectedCustomer = new SalesCustomerDto(
+                        resumedCustomerId,
+                        string.IsNullOrWhiteSpace(resumed.CustomerName) ? "Customer" : resumed.CustomerName.Trim(),
+                        null,
+                        null);
+                    await LoadCustomerLoyaltyAsync(resumedCustomerId);
+                }
+                else
+                {
+                    _selectedCustomer = null;
+                    _customerLoyalty = null;
+                }
                 RefreshCart();
                 var resumedCustomer = string.IsNullOrWhiteSpace(resumed.CustomerName)
                     ? string.Empty
@@ -1724,6 +1781,258 @@ public sealed class SalesForm : Form
         }
     }
 
+    /// <summary>
+    /// Asks the Branch Manager to void, refund or discount the selected completed sale. The sale
+    /// is untouched until that manager approves the request.
+    /// </summary>
+    private async Task ShowSaleApprovalRequestDialogAsync()
+    {
+        if (_historyGrid.CurrentRow?.DataBoundItem is not SaleHistoryDto selected) return;
+
+        SaleDetailDto sale;
+        try
+        {
+            sale = await _apiClient.GetSaleAsync(selected.Id);
+        }
+        catch (HttpRequestException exception)
+        {
+            MessageBox.Show(this, exception.Message, "Could not load the sale", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        using var dialog = new CardDialog(
+            "Request manager approval",
+            $"{sale.SaleNumber} · {TenantCurrencyFormatter.Format(sale.TotalAmount)}",
+            580,
+            300,
+            headerText: "Request manager approval");
+
+        var body = dialog.Body;
+        var inner = body.Width;
+
+        var remainingUnits = Math.Max(0, sale.Lines.Sum(item => item.RemainingQuantity));
+
+        var actionLabel = NewDialogLabel("Action");
+        var action = new SelectBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        action.Items.AddRange(["Void sale", "Refund", "Post-sale discount"]);
+        action.SelectedIndex = 1;
+        var actionFrame = new FieldFrame(action);
+
+        var lineLabel = NewDialogLabel("Refund line");
+        var line = new SelectBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        line.Items.Add(new RefundTarget(
+            null, $"Whole sale ({remainingUnits} unit(s) remaining)"));
+        foreach (var item in sale.Lines.Where(item => item.RemainingQuantity > 0))
+        {
+            line.Items.Add(new RefundTarget(
+                item.Id,
+                $"{item.Sku} · {item.ProductName} — {item.RemainingQuantity} of {item.Quantity} left"));
+        }
+        line.SelectedIndex = 0;
+        line.DropDownWidth = 460;
+        var lineFrame = new FieldFrame(line);
+
+        var quantityLabel = NewDialogLabel("Quantity to refund");
+        var quantity = new NumericUpDown
+        {
+            Minimum = 1,
+            Maximum = Math.Max(1, remainingUnits),
+            Value = Math.Max(1, remainingUnits),
+            DecimalPlaces = 0,
+            Font = FieldFont
+        };
+        var quantityFrame = new FieldFrame(quantity);
+
+        var amountLabel = NewDialogLabel("Discount amount");
+        var amount = new NumericUpDown
+        {
+            Minimum = 0,
+            Maximum = Math.Max(0.01m, sale.TotalAmount - 0.01m),
+            DecimalPlaces = 2,
+            Increment = 10m,
+            Value = 0,
+            Font = FieldFont
+        };
+        var amountFrame = new FieldFrame(amount);
+
+        var reasonLabel = NewDialogLabel("Reason (the manager sees this)");
+        var reason = new TextBox
+        {
+            Multiline = true,
+            ScrollBars = ScrollBars.Vertical,
+            Font = FieldFont
+        };
+        var reasonFrame = new FieldFrame(reason);
+
+        body.Controls.AddRange([
+            actionLabel, actionFrame, lineLabel, lineFrame,
+            quantityLabel, quantityFrame, amountLabel, amountFrame,
+            reasonLabel, reasonFrame
+        ]);
+
+        // Captions measure themselves to their font, so a caption is never taller than its label at
+        // a higher DPI, and each field sits under the caption that was actually measured instead of
+        // at a fixed offset.
+        const int captionGap = 4;
+        const int rowGap = 10;
+
+        static Size CaptionSize(Label label, int width) => TextRenderer.MeasureText(
+            label.Text,
+            label.Font,
+            new Size(Math.Max(1, width), int.MaxValue),
+            TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak);
+
+        void LayoutFields()
+        {
+            var isDiscount = action.SelectedIndex == 2;
+            var showsFieldRow = action.SelectedIndex is 1 or 2;
+            var contentWidth = body.ClientSize.Width > 0 ? body.ClientSize.Width : inner;
+
+            // A drop-down keeps the height Windows gives it (its ItemHeight plus the native
+            // border), and that can be taller than the old fixed 42 px at a scaled DPI. The frame
+            // must hold the box whole: a box taller than its frame painted over the rounded border
+            // and pushed its text off centre. The height is read here, after the handles exist.
+            var comboInset = Math.Max(2, (int)Math.Round(3 * (DeviceDpi / 96f)));
+            var fieldHeight = Math.Max(42, Math.Max(action.Height, line.Height) + comboInset * 2);
+            var firstColumnWidth = Math.Min(220, Math.Max(1, contentWidth - 260));
+            var secondColumnX = firstColumnWidth + 20;
+            var secondColumnWidth = Math.Max(1, contentWidth - secondColumnX);
+
+            void PlaceCaption(Label caption, int x, int y, int width)
+            {
+                var size = CaptionSize(caption, width);
+                caption.AutoSize = false;
+                caption.SetBounds(x, y, width, size.Height);
+            }
+
+            PlaceCaption(actionLabel, 0, 0, firstColumnWidth);
+            PlaceCaption(lineLabel, secondColumnX, 0, secondColumnWidth);
+            actionFrame.SetBounds(0, actionLabel.Bottom + captionGap, firstColumnWidth, fieldHeight);
+            lineFrame.SetBounds(secondColumnX, lineLabel.Bottom + captionGap, secondColumnWidth, fieldHeight);
+
+            var top = actionFrame.Bottom + rowGap;
+            if (showsFieldRow)
+            {
+                var caption = isDiscount ? amountLabel : quantityLabel;
+                var frame = isDiscount ? amountFrame : quantityFrame;
+                PlaceCaption(caption, 0, top, firstColumnWidth);
+                frame.SetBounds(0, caption.Bottom + captionGap, isDiscount ? 160 : 140, fieldHeight);
+                top = frame.Bottom + rowGap;
+            }
+
+            PlaceCaption(reasonLabel, 0, top, contentWidth);
+            reasonFrame.SetBounds(
+                0,
+                reasonLabel.Bottom + captionGap,
+                contentWidth,
+                Math.Max(64, body.ClientSize.Height - reasonLabel.Bottom - captionGap - 8));
+        }
+
+        void SyncFields()
+        {
+            var isRefund = action.SelectedIndex == 1;
+            var isDiscount = action.SelectedIndex == 2;
+            line.Enabled = isRefund;
+            lineFrame.Enabled = isRefund;
+
+            // Only the field for the chosen action is drawn: the quantity and amount fields used to
+            // share one row, so their captions ran into each other.
+            quantityLabel.Visible = isRefund;
+            quantityFrame.Visible = isRefund;
+            amountLabel.Visible = isDiscount;
+            amountFrame.Visible = isDiscount;
+
+            var max = isRefund && line.SelectedItem is RefundTarget { SaleLineId: Guid } target
+                ? Math.Max(1, sale.Lines.FirstOrDefault(item => item.Id == target.SaleLineId)?.RemainingQuantity ?? 1)
+                : Math.Max(1, remainingUnits);
+            quantity.Maximum = max;
+            quantity.Value = Math.Min(quantity.Value, max);
+            quantityLabel.Text = $"Refund quantity (max {max})";
+
+            LayoutFields();
+        }
+
+        action.SelectedIndexChanged += (_, _) => SyncFields();
+        line.SelectedIndexChanged += (_, _) => SyncFields();
+        body.ClientSizeChanged += (_, _) => LayoutFields();
+        SyncFields();
+        dialog.Shown += (_, _) =>
+        {
+            // Caption sizes and card sizes are final only once the card is on screen.
+            LayoutFields();
+            action.Focus();
+        };
+
+        var submit = dialog.AddButton("Submit request", primary: true);
+        var cancel = dialog.AddButton("Cancel", primary: false, DialogResult.Cancel);
+        dialog.CancelButton = cancel;
+
+        submit.Click += async (_, _) =>
+        {
+            var trimmed = reason.Text.Trim();
+            if (trimmed.Length < 3)
+            {
+                MessageBox.Show(dialog, "Enter the reason for this request.", "Request not sent");
+                reason.Focus();
+                return;
+            }
+            if (action.SelectedIndex == 1 && remainingUnits == 0)
+            {
+                MessageBox.Show(dialog, "Every unit on this sale has already been refunded.",
+                    "Request not sent");
+                return;
+            }
+
+            var type = action.SelectedIndex switch
+            {
+                0 => "Void",
+                2 => "Discount",
+                _ => "Refund"
+            };
+            var target = line.SelectedItem as RefundTarget;
+            var request = new CreateSaleApprovalRequestDto(
+                sale.Id,
+                type,
+                type == "Refund" ? target?.SaleLineId : null,
+                type == "Refund" ? (int)quantity.Value : 0,
+                type == "Discount" ? amount.Value : 0m,
+                trimmed);
+
+            try
+            {
+                submit.Enabled = false;
+                await _apiClient.CreateApprovalRequestAsync(request);
+                dialog.DialogResult = DialogResult.OK;
+                dialog.Close();
+                MessageBox.Show(this,
+                    "The request was sent to the branch manager. The sale is unchanged until it is approved.",
+                    "Request sent");
+                await LoadSalesHistoryAsync();
+            }
+            catch (HttpRequestException exception)
+            {
+                submit.Enabled = true;
+                MessageBox.Show(dialog, exception.Message, "Request not sent", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        };
+
+        dialog.ShowDialog(this);
+    }
+
+    private static Label NewDialogLabel(string text) => new()
+    {
+        Text = text,
+        Font = new Font("Segoe UI Semibold", 9F),
+        ForeColor = Palette.TextPrimary.Color,
+        BackColor = Color.Transparent,
+        AutoSize = true
+    };
+
+    private sealed record RefundTarget(Guid? SaleLineId, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
     private void ShowReceipt(SaleDetailDto sale, string branchName, SalesReceiptSettingsDto receiptSettings)
     {
         var receiptLines = BuildReceiptLines(sale, branchName, receiptSettings);
@@ -1767,10 +2076,13 @@ public sealed class SalesForm : Form
         {
             lines.Add($"{line.ProductName} ({line.Color} / {line.Size})");
             lines.Add($"  {line.Quantity} x {TenantCurrencyFormatter.Format(line.UnitPrice)} = {TenantCurrencyFormatter.Format(line.LineTotal)}");
+            if (line.PromotionDiscountAmount > 0m)
+                lines.Add($"  {line.PromotionName}: -{TenantCurrencyFormatter.Format(line.PromotionDiscountAmount)}");
         }
         lines.Add(new string('-', 42));
-        if (sale.DiscountAmount > 0)
-            lines.Add($"Discount: -{TenantCurrencyFormatter.Format(sale.DiscountAmount)}");
+        var otherDiscounts = sale.DiscountAmount - sale.Lines.Sum(line => line.PromotionDiscountAmount);
+        if (otherDiscounts > 0)
+            lines.Add($"Rewards/discounts: -{TenantCurrencyFormatter.Format(otherDiscounts)}");
         lines.Add($"TOTAL: {TenantCurrencyFormatter.Format(sale.TotalAmount)}");
         lines.Add("Payments:");
         lines.AddRange(sale.Payments.Select(payment =>
@@ -2089,9 +2401,15 @@ public sealed class SalesForm : Form
             }
         };
 
-        var hintRow = MakeTable(back, [0, 130], [18]);
+        _customerRewardsLink.Font = SubtitleFont;
+        _customerRewardsLink.TextAlign = ContentAlignment.MiddleRight;
+        _customerRewardsLink.AutoSize = false;
+        _customerRewardsLink.Click += async (_, _) => await ShowCustomerRewardsDialogAsync();
+
+        var hintRow = MakeTable(back, [0, 160, 130], [18]);
         Place(hintRow, _stockHintLabel, 0, 0);
-        Place(hintRow, _otherBranchStockLink, 1, 0);
+        Place(hintRow, _customerRewardsLink, 1, 0);
+        Place(hintRow, _otherBranchStockLink, 2, 0);
 
         Place(section, bar, 0, 0);
         Place(section, hintRow, 0, 2);
@@ -2340,8 +2658,576 @@ public sealed class SalesForm : Form
         }
     }
 
+    private async Task<bool> LoadCustomerLoyaltyAsync(Guid customerId)
+    {
+        try
+        {
+            _customerLoyalty = await _apiClient.GetCustomerLoyaltyAsync(customerId);
+            return true;
+        }
+        catch (Exception)
+        {
+            _customerLoyalty = null;
+            return false;
+        }
+    }
+
+    private void ResetCustomerSelection()
+    {
+        _selectedCustomer = null;
+        _customerLoyalty = null;
+        _appliedClaims.Clear();
+        _rewardReservationId = null;
+    }
+
+    private async Task ReleaseAppliedRewardsAsync()
+    {
+        if (_rewardReservationId is Guid reservationId)
+            await _apiClient.ReleaseCustomerRewardsAsync(reservationId);
+
+        _appliedClaims.Clear();
+        _rewardReservationId = null;
+        UpdatePaymentSummary();
+        SuggestNextPaymentAmount();
+    }
+
+    // Validated on the client for a clear message; the API repeats every check and computes the
+    // discount itself, so nothing here is trusted by the server.
+    private async Task<string?> TryApplyClaimAsync(LoyaltyClaimDto claim)
+    {
+        if (_cart.Count == 0)
+            return "Add items to the sale before applying a reward.";
+        if (_selectedCustomer is null)
+            return "Select the customer who owns this reward first.";
+        if (_appliedClaims.Any(applied => applied.Id == claim.Id))
+            return "This reward is already applied to the sale.";
+
+        var discountTotal = _appliedClaims.Sum(applied => applied.DiscountAmount) + claim.DiscountAmount;
+        if (discountTotal >= GetCartTotal())
+            return "The sale subtotal must be greater than the rewards applied.";
+
+        var reservationId = _rewardReservationId ?? Guid.NewGuid();
+        var loyalty = await _apiClient.ReserveCustomerRewardsAsync(
+            _selectedCustomer.Id, reservationId, [claim.Id]);
+        _rewardReservationId = reservationId;
+        _appliedClaims.Add(claim);
+        _customerLoyalty = loyalty;
+        var removedPayments = TrimPaymentsToTotal();
+        UpdatePaymentSummary();
+        SuggestNextPaymentAmount();
+        var removedText = removedPayments
+            ? "Payments above the discounted total were removed. "
+            : string.Empty;
+        _statusLabel.Text =
+            $"{removedText}{claim.RewardName} applied. {TenantCurrencyFormatter.Format(discountTotal)} total discount.";
+        return null;
+    }
+
+    private bool TrimPaymentsToTotal()
+    {
+        var total = GetSaleTotal();
+        var removed = false;
+        while (_payments.Count > 0 && _payments.Sum(payment => payment.Amount) > total)
+        {
+            _payments.RemoveAt(_payments.Count - 1);
+            _paymentsList.Items.RemoveAt(_paymentsList.Items.Count - 1);
+            removed = true;
+        }
+
+        return removed;
+    }
+
+    private async Task ShowCustomerRewardsDialogAsync()
+    {
+        using var dialog = new CardDialog(
+            "Customer & rewards",
+            "Select a customer and apply one or more available rewards to this sale.",
+            820,
+            400);
+
+        var surface = Theme.DialogChrome.SurfaceColor;
+        var root = MakeTable(surface, [0], [40, 10, 118, 10, 24, 8, 0, 8, 26]);
+
+        var search = new TextBox
+        {
+            BorderStyle = BorderStyle.None,
+            Dock = DockStyle.Fill,
+            PlaceholderText = "Search by name, phone or email"
+        };
+        var searchButton = MakeSecondaryButton("Search");
+        searchButton.Size = new Size(100, 36);
+        var searchRow = MakeTable(surface, [0, 100], [40]);
+        Place(searchRow, new FieldFrame(search) { Dock = DockStyle.Fill }, 0, 0, 1, new Padding(0, 0, 10, 0));
+        Place(searchRow, searchButton, 1, 0);
+
+        // Results only ever show what the clerk typed: the dialog never lists the whole customer book.
+        // Both tables are buffered and keep a fixed row height: single-line cells do not need row
+        // auto-sizing, and re-measuring them on every rebind was what made the dialog flash.
+        var resultsGrid = new BufferedGrid();
+        StyleHistoryGrid(resultsGrid);
+        resultsGrid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
+        resultsGrid.ColumnHeadersVisible = false;
+        resultsGrid.DefaultCellStyle.Padding = new Padding(12, 4, 12, 4);
+        resultsGrid.RowTemplate.Height = 36;
+        resultsGrid.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            HeaderText = "Customer",
+            DataPropertyName = nameof(SalesCustomerDto.Name),
+            FillWeight = 200
+        });
+        resultsGrid.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            HeaderText = "Phone",
+            DataPropertyName = nameof(SalesCustomerDto.Phone),
+            FillWeight = 130,
+            DefaultCellStyle = { NullValue = string.Empty }
+        });
+        resultsGrid.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            HeaderText = "Email",
+            DataPropertyName = nameof(SalesCustomerDto.Email),
+            FillWeight = 220,
+            DefaultCellStyle = { NullValue = string.Empty }
+        });
+        resultsGrid.Dock = DockStyle.Fill;
+        resultsGrid.Visible = false;
+
+        // The chosen customer as one calm card: who they are on the left, their points on the right.
+        var card = new CardPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(16, 12, 16, 12),
+            Visible = false
+        };
+
+        // One centred row: the pill sits in a fixed-height middle band so it never touches the
+        // card border, and the name and contact lines centre themselves beside it. The text rows
+        // carry a couple of spare pixels so descenders (the tail of "@", "g" and "y") are never
+        // clipped by the label bounds.
+        // The pill sizes itself to its caption and is pinned to the right of a column wide enough
+        // for the widest balance the ledger allows ("2,147,483,647 points"), so it is never cut
+        // off and never disappears while the card is being laid out.
+        var cardLayout = MakeTable(CardFillColor, [0, 210], [0, 30, 0]);
+        var cardText = MakeTable(CardFillColor, [0], [0, 28, 24, 0]);
+        var selectedName = NewLabel(string.Empty, SectionFont, Palette.TextPrimary.Color, ContentAlignment.MiddleLeft);
+        var selectedContact = NewLabel(string.Empty, SubtitleFont, Palette.TextSecondary.Color, ContentAlignment.MiddleLeft);
+        Place(cardText, selectedName, 0, 1);
+        Place(cardText, selectedContact, 0, 2);
+
+        var pointsPill = new PointsPill
+        {
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(8, 0, 0, 0)
+        };
+        Place(cardLayout, cardText, 0, 0, 1, new Padding(0, 0, 8, 0));
+        cardLayout.SetRowSpan(cardText, 3);
+        cardLayout.Controls.Add(pointsPill, 1, 1);
+        card.Controls.Add(cardLayout);
+
+        var rewardsHeader = NewLabel(
+            "Available rewards",
+            LabelFont,
+            Palette.TextSecondary.Color,
+            ContentAlignment.MiddleLeft);
+
+        var claimsGrid = new BufferedGrid();
+        StyleHistoryGrid(claimsGrid);
+        claimsGrid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
+        claimsGrid.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            HeaderText = "Available reward",
+            DataPropertyName = nameof(CustomerClaimRow.Reward),
+            FillWeight = 180
+        });
+        claimsGrid.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            HeaderText = "Discount",
+            DataPropertyName = nameof(CustomerClaimRow.Discount),
+            FillWeight = 90
+        });
+        claimsGrid.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            HeaderText = "Points",
+            DataPropertyName = nameof(CustomerClaimRow.Points),
+            FillWeight = 70
+        });
+        claimsGrid.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            HeaderText = "Redeemed",
+            DataPropertyName = nameof(CustomerClaimRow.Redeemed),
+            FillWeight = 120
+        });
+        claimsGrid.Dock = DockStyle.Fill;
+
+        var noCustomerHint = NewLabel(
+            "Search for a customer to see their points and available rewards.",
+            SubtitleFont,
+            Palette.TextSecondary.Color,
+            ContentAlignment.MiddleCenter);
+        noCustomerHint.Dock = DockStyle.Fill;
+        noCustomerHint.Padding = new Padding(0, 0, 0, 10);
+
+        var rewardsHost = new Panel { BackColor = surface, Dock = DockStyle.Fill };
+        rewardsHost.Controls.Add(claimsGrid);
+        rewardsHost.Controls.Add(noCustomerHint);
+
+        var hint = new Label();
+        ConfigureLabel(hint, SubtitleFont, Palette.TextSecondary.Color, ContentAlignment.MiddleLeft);
+        hint.Text = "Search by name, phone number or email address.";
+
+        var apply = dialog.AddButton("Apply reward", primary: true);
+        // This button is relabelled to "Remove applied rewards" once rewards are applied, so it is
+        // sized for that longer caption (with a wider inner margin) from the start.
+        var noReward = dialog.AddButton(
+            "No reward",
+            primary: false,
+            horizontalPadding: 56,
+            widthText: "Remove applied rewards");
+        var clear = dialog.AddButton("Clear customer", primary: false);
+        var close = dialog.AddButton("Close", primary: false, DialogResult.Cancel);
+        dialog.CancelButton = close;
+        apply.Enabled = false;
+        clear.Enabled = _selectedCustomer is not null;
+
+        Place(root, searchRow, 0, 0);
+        Place(root, resultsGrid, 0, 2);
+        Place(root, card, 0, 2);
+        Place(root, rewardsHeader, 0, 4);
+        Place(root, rewardsHost, 0, 6);
+        Place(root, hint, 0, 8);
+        dialog.Body.Controls.Add(root);
+
+        var bindingResults = false;
+        var loadingSelection = false;
+        using var searchDebounce = new System.Windows.Forms.Timer { Interval = 300 };
+
+        void ShowCard(SalesCustomerDto customer)
+        {
+            selectedName.Text = customer.Name;
+            var details = new[] { customer.Phone, customer.Email }
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .Select(value => value!.Trim());
+            selectedContact.Text = string.Join("  ·  ", details);
+            card.Visible = true;
+            resultsGrid.Visible = false;
+        }
+
+        List<CustomerClaimRow> boundClaims = [];
+
+        void BindClaims(CashierLoyaltyDto? loyalty)
+        {
+            var rows = loyalty?.Claims.Select(claim => new CustomerClaimRow(
+                claim.RewardName,
+                TenantCurrencyFormatter.Format(claim.DiscountAmount),
+                $"{claim.PointsCost:N0}",
+                claim.CreatedAtUtc.ToLocalTime().ToString("g"),
+                claim)).ToList() ?? [];
+
+            // Rebind only when the claims actually changed. Typing in the search box used to
+            // clear and refill the table on every keystroke, which is what flickered.
+            var unchanged = boundClaims.Count == rows.Count &&
+                !rows.Where((row, index) => boundClaims[index].Source.Id != row.Source.Id).Any();
+            if (!unchanged)
+            {
+                boundClaims = rows;
+                claimsGrid.DataSource = rows;
+                apply.Enabled = false;
+            }
+
+            rewardsHeader.Text = _appliedClaims.Count == 0
+                ? "Available rewards"
+                : $"Available rewards · {_appliedClaims.Count} applied to this sale";
+            noReward.Text = _appliedClaims.Count == 0 ? "No reward" : "Remove applied rewards";
+            claimsGrid.Visible = rows.Count > 0;
+            noCustomerHint.Visible = rows.Count == 0;
+
+            if (rows.Count == 0)
+            {
+                noCustomerHint.Text = loyalty is null
+                    ? "Search for a customer to see their points and available rewards."
+                    : _appliedClaims.Count > 0
+                        ? "No more rewards are available for this customer."
+                        : "Customer Service can redeem this customer's points for a reward.";
+                hint.Text = loyalty is null
+                    ? "Search by name, phone number or email address."
+                    : "This customer has no reward claim ready to use.";
+                return;
+            }
+
+            hint.Text = $"{rows.Count} available. Select a reward and apply it; you can apply more than one.";
+        }
+
+        // While search results are open the card steps aside, so the lower half shows what the
+        // results promise instead of the previous customer's rewards.
+        void RestoreSelectionView()
+        {
+            resultsGrid.Visible = false;
+            if (_selectedCustomer is null)
+            {
+                card.Visible = false;
+                claimsGrid.Visible = false;
+                noCustomerHint.Visible = true;
+                noCustomerHint.Text = "Search for a customer to see their points and available rewards.";
+                return;
+            }
+
+            card.Visible = true;
+            var loyalty = _customerLoyalty?.CustomerId == _selectedCustomer.Id ? _customerLoyalty : null;
+            BindClaims(loyalty);
+        }
+
+        async Task ShowCustomerAsync(SalesCustomerDto customer)
+        {
+            var changed = _selectedCustomer?.Id != customer.Id;
+            if (changed)
+            {
+                if (_appliedClaims.Count > 0)
+                {
+                    try
+                    {
+                        await ReleaseAppliedRewardsAsync();
+                    }
+                    catch (Exception exception)
+                    {
+                        hint.Text = $"Could not return the previous rewards: {exception.Message}";
+                        return;
+                    }
+                }
+            }
+            _selectedCustomer = customer;
+            clear.Enabled = true;
+            ShowCard(customer);
+            pointsPill.Caption = "Loading points…";
+
+            var loyalty = _customerLoyalty?.CustomerId == customer.Id ? _customerLoyalty : null;
+            if (loyalty is null)
+            {
+                if (!await LoadCustomerLoyaltyAsync(customer.Id))
+                {
+                    pointsPill.Caption = "Points unavailable";
+                    BindClaims(null);
+                    hint.Text = "Could not load this customer's points and rewards.";
+                    UpdatePaymentSummary();
+                    return;
+                }
+
+                loyalty = _customerLoyalty;
+            }
+
+            pointsPill.Caption = $"{loyalty?.Balance ?? 0:N0} points";
+            BindClaims(loyalty);
+            UpdatePaymentSummary();
+        }
+
+        async Task SearchCustomersAsync()
+        {
+            var term = search.Text.Trim();
+            if (term.Length < 2)
+            {
+                RestoreSelectionView();
+                hint.Text = term.Length == 0
+                    ? "Type a name, phone number or email address to find a customer."
+                    : "Keep typing: the search needs at least 2 characters.";
+                return;
+            }
+
+            searchButton.Enabled = false;
+            hint.Text = "Searching customers…";
+            try
+            {
+                var customers = (await _apiClient.GetCustomersAsync(term)).ToList();
+                if (customers.Count == 0)
+                {
+                    bindingResults = true;
+                    try
+                    {
+                        resultsGrid.DataSource = null;
+                    }
+                    finally
+                    {
+                        bindingResults = false;
+                    }
+
+                    RestoreSelectionView();
+                    hint.Text = $"No customers match \u201c{term}\u201d. Customer Service can create a profile.";
+                    return;
+                }
+
+                bindingResults = true;
+                try
+                {
+                    resultsGrid.DataSource = customers;
+                    resultsGrid.ClearSelection();
+                }
+                finally
+                {
+                    bindingResults = false;
+                }
+
+                resultsGrid.Visible = true;
+                card.Visible = false;
+                claimsGrid.Visible = false;
+                noCustomerHint.Visible = true;
+                noCustomerHint.Text = "Select a customer from the results above to see their rewards.";
+                apply.Enabled = false;
+                hint.Text = customers.Count == 1
+                    ? "1 customer found. Select it to see their points and rewards."
+                    : $"{customers.Count} customers found. Select one to see their points and rewards.";
+            }
+            catch (Exception exception)
+            {
+                hint.Text = exception.Message;
+            }
+            finally
+            {
+                searchButton.Enabled = true;
+            }
+        }
+
+        resultsGrid.SelectionChanged += async (_, _) =>
+        {
+            if (bindingResults || loadingSelection ||
+                resultsGrid.CurrentRow?.DataBoundItem is not SalesCustomerDto customer)
+                return;
+
+            loadingSelection = true;
+            try
+            {
+                await ShowCustomerAsync(customer);
+            }
+            finally
+            {
+                loadingSelection = false;
+            }
+        };
+
+        claimsGrid.SelectionChanged += (_, _) =>
+            apply.Enabled = claimsGrid.CurrentRow?.DataBoundItem is CustomerClaimRow;
+
+        search.TextChanged += (_, _) =>
+        {
+            searchDebounce.Stop();
+            searchDebounce.Start();
+        };
+
+        searchDebounce.Tick += async (_, _) =>
+        {
+            searchDebounce.Stop();
+            if (dialog.IsDisposed)
+                return;
+
+            await SearchCustomersAsync();
+        };
+
+        searchButton.Click += async (_, _) =>
+        {
+            searchDebounce.Stop();
+            await SearchCustomersAsync();
+        };
+
+        search.KeyDown += async (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter)
+                return;
+
+            e.SuppressKeyPress = true;
+            e.Handled = true;
+            searchDebounce.Stop();
+            await SearchCustomersAsync();
+        };
+
+        apply.Click += async (_, _) =>
+        {
+            if (claimsGrid.CurrentRow?.DataBoundItem is not CustomerClaimRow row)
+            {
+                hint.Text = "Select a reward claim first.";
+                return;
+            }
+
+            apply.Enabled = false;
+            try
+            {
+                var error = await TryApplyClaimAsync(row.Source);
+                if (error is not null)
+                {
+                    hint.Text = error;
+                    apply.Enabled = true;
+                    return;
+                }
+
+                pointsPill.Caption = $"{_customerLoyalty!.Balance:N0} points";
+                BindClaims(_customerLoyalty);
+                hint.Text = $"Reward applied. {_customerLoyalty.Claims.Count} reward(s) remain available.";
+                UpdatePaymentSummary();
+            }
+            catch (Exception exception)
+            {
+                hint.Text = exception.Message;
+                apply.Enabled = claimsGrid.CurrentRow?.DataBoundItem is CustomerClaimRow;
+            }
+        };
+
+        noReward.Click += async (_, _) =>
+        {
+            if (_appliedClaims.Count > 0)
+            {
+                try
+                {
+                    await ReleaseAppliedRewardsAsync();
+                    _customerLoyalty = _selectedCustomer is null
+                        ? null
+                        : await _apiClient.GetCustomerLoyaltyAsync(_selectedCustomer.Id);
+                    if (_customerLoyalty is not null)
+                    {
+                        pointsPill.Caption = $"{_customerLoyalty.Balance:N0} points";
+                        BindClaims(_customerLoyalty);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    hint.Text = $"Could not return the applied rewards: {exception.Message}";
+                    return;
+                }
+            }
+
+            UpdatePaymentSummary();
+            SuggestNextPaymentAmount();
+            dialog.Close();
+        };
+
+        clear.Click += async (_, _) =>
+        {
+            try
+            {
+                await ReleaseAppliedRewardsAsync();
+            }
+            catch (Exception exception)
+            {
+                hint.Text = $"Could not return the applied rewards: {exception.Message}";
+                return;
+            }
+
+            ResetCustomerSelection();
+            RefreshCart();
+            dialog.Close();
+        };
+
+        dialog.Shown += async (_, _) =>
+        {
+            search.Focus();
+            if (_selectedCustomer is not null)
+                await ShowCustomerAsync(_selectedCustomer);
+        };
+
+        dialog.ShowDialog(this);
+    }
+
     private decimal GetCartTotal() =>
-        _cart.Sum(line => line.Product.UnitPrice * line.Quantity);
+        _cart.Sum(line => line.Product.UnitPrice * line.Quantity - line.PromotionDiscountAmount);
+
+    // What the customer actually pays: the cart less every reward reserved for this sale.
+    private decimal GetSaleTotal() =>
+        Math.Max(0m, GetCartTotal() - _appliedClaims.Sum(claim => claim.DiscountAmount));
 
     // The - / + / x buttons on a sale item row.
     private void CartList_RowAction(int index, RowListBox.RowZone zone)
@@ -2386,7 +3272,7 @@ public sealed class SalesForm : Form
 
     }
 
-    private void ClearSaleButton_Click(object? sender, EventArgs e)
+    private async void ClearSaleButton_Click(object? sender, EventArgs e)
     {
         if (_cart.Count == 0 && _payments.Count == 0)
             return;
@@ -2400,16 +3286,28 @@ public sealed class SalesForm : Form
         if (answer != DialogResult.Yes)
             return;
 
+        try
+        {
+            await ReleaseAppliedRewardsAsync();
+        }
+        catch (Exception exception)
+        {
+            MessageBox.Show(this, $"The sale was not cleared because its rewards could not be returned: {exception.Message}",
+                "Could not clear sale", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
         _cart.Clear();
         _payments.Clear();
         _paymentsList.Items.Clear();
+        ResetCustomerSelection();
         RefreshCart();
         _statusLabel.Text = "Sale cleared.";
     }
 
     private void AddPaymentButton_Click(object? sender, EventArgs e)
     {
-        var remaining = GetCartTotal() - _payments.Sum(payment => payment.Amount);
+        var remaining = GetSaleTotal() - _payments.Sum(payment => payment.Amount);
 
         if (remaining <= 0)
         {
@@ -2460,7 +3358,7 @@ public sealed class SalesForm : Form
     /// </summary>
     private void SuggestNextPaymentAmount()
     {
-        var remaining = GetCartTotal() - _payments.Sum(payment => payment.Amount);
+        var remaining = GetSaleTotal() - _payments.Sum(payment => payment.Amount);
 
         _paymentAmountPicker.Value = remaining > _paymentAmountPicker.Minimum
             ? Math.Min(remaining, _paymentAmountPicker.Maximum)
@@ -2469,11 +3367,14 @@ public sealed class SalesForm : Form
 
     private void UpdatePaymentSummary()
     {
-        var total = GetCartTotal();
+        var total = GetSaleTotal();
         var paid = _payments.Sum(payment => payment.Amount);
         var remaining = total - paid;
 
         _totalLabel.Text = TenantCurrencyFormatter.Format(total);
+        _rewardDiscountLabel.Text = _appliedClaims.Count == 0
+            ? string.Empty
+            : $"{_appliedClaims.Count} reward(s): −{TenantCurrencyFormatter.Format(_appliedClaims.Sum(claim => claim.DiscountAmount))}";
         _paidLabel.Text = TenantCurrencyFormatter.Format(paid);
         _remainingCaption.Text = remaining >= 0 ? "Remaining" : "Overpaid";
         _remainingLabel.Text = TenantCurrencyFormatter.Format(Math.Abs(remaining));
@@ -2486,9 +3387,11 @@ public sealed class SalesForm : Form
 
         _remainingLabel.ForeColor = stateColor;
 
-        _completeSaleButton.Enabled = _cashierShift is not null && _cart.Count > 0 && remaining == 0;
-        _addPaymentButton.Enabled = remaining > 0;
-        _clearSaleButton.Enabled = _cart.Count > 0 || _payments.Count > 0;
+        _completeSaleButton.Enabled = !_promotionQuotePending && !_promotionQuoteFailed &&
+            _cashierShift is not null && _cart.Count > 0 &&
+            total > 0 && remaining == 0;
+        _addPaymentButton.Enabled = !_promotionQuotePending && !_promotionQuoteFailed && remaining > 0;
+        _clearSaleButton.Enabled = _cart.Count > 0 || _payments.Count > 0 || _appliedClaims.Count > 0;
         // Parking a cart or clearing the queue takes no payment, so neither needs an open shift;
         // completing the sale still does.
         _holdSaleButton.Enabled = _cart.Count > 0;
@@ -2498,17 +3401,28 @@ public sealed class SalesForm : Form
         _cartEmpty.Visible = _cart.Count == 0;
         _paymentsEmpty.Visible = _payments.Count == 0;
 
-        // How the sale is split, right above the list: count and the amount taken so far.
-        _paymentsCountLabel.Text = _payments.Count == 0
-            ? string.Empty
-            : $"{_payments.Count} {(_payments.Count == 1 ? "payment" : "payments")}  ·  {TenantCurrencyFormatter.Format(paid)}";
+        UpdateCustomerSummary();
+
+    }
+
+    private void UpdateCustomerSummary()
+    {
+        if (_selectedCustomer is null)
+        {
+            _customerSummaryLabel.Text = "Walk-in customer";
+            _customerSummaryLabel.ForeColor = Palette.TextSecondary.Color;
+            return;
+        }
+
+        _customerSummaryLabel.Text = _selectedCustomer.Name;
+        _customerSummaryLabel.ForeColor = Palette.TextPrimary.Color;
     }
 
     private async void CompleteSaleButton_Click(object? sender, EventArgs e)
     {
         if (_branchPicker.SelectedItem is not SalesBranchDto branch ||
             _cart.Count == 0 ||
-            _payments.Sum(payment => payment.Amount) != GetCartTotal())
+            _payments.Sum(payment => payment.Amount) != GetSaleTotal())
         {
             return;
         }
@@ -2521,7 +3435,9 @@ public sealed class SalesForm : Form
             var request = new CreateSaleRequestDto(
                 branch.Id,
                 _cashierShift!.Id,
-                CustomerId: null,
+                CustomerId: _selectedCustomer?.Id,
+                RewardClaimIds: _appliedClaims.Select(claim => claim.Id).ToList(),
+                RewardReservationId: _rewardReservationId,
                 DiscountAmount: 0m,
                 DiscountReason: string.Empty,
                 Lines: _cart
@@ -2540,12 +3456,19 @@ public sealed class SalesForm : Form
             _cart.Clear();
             _payments.Clear();
             _paymentsList.Items.Clear();
+            ResetCustomerSelection();
             RefreshCart();
             await LoadProductsForSelectedBranchAsync();
             await LoadCashierShiftAsync();
 
+            var rewardText = sale.RewardDiscountAmount > 0
+                ? $" {sale.RewardName} took {TenantCurrencyFormatter.Format(sale.RewardDiscountAmount)} off."
+                : string.Empty;
+            var pointsText = sale.EarnedPoints > 0
+                ? $" {sale.EarnedPoints:N0} points earned."
+                : string.Empty;
             _statusLabel.Text =
-                $"Sale {sale.SaleNumber} saved. Total: {TenantCurrencyFormatter.Format(sale.TotalAmount)}.";
+                $"Sale {sale.SaleNumber} saved. Total: {TenantCurrencyFormatter.Format(sale.TotalAmount)}.{rewardText}{pointsText}";
         }
         catch (HttpRequestException exception)
         {
@@ -2562,8 +3485,19 @@ public sealed class SalesForm : Form
         }
     }
 
-    private void RefreshCart()
+    private void RefreshCart(bool refreshPromotions = true)
     {
+        if (refreshPromotions)
+        {
+            foreach (var line in _cart)
+                line.ClearPromotion();
+            _promotionQuoteFailed = false;
+            _promotionQuotePending = false;
+        }
+        if (_appliedClaims.Count > 0 && _cart.Count > 0 &&
+            GetCartTotal() <= _appliedClaims.Sum(claim => claim.DiscountAmount))
+            _statusLabel.Text = "The sale subtotal must exceed its rewards. Remove applied rewards to continue.";
+
         // Keep the scroll position, so tapping + or - on a row far down the list does not jump to the top.
         var topIndex = _cartList.TopIndex;
 
@@ -2588,6 +3522,72 @@ public sealed class SalesForm : Form
 
         // Always offer the balance as the next payment amount, not only after a first payment.
         SuggestNextPaymentAmount();
+
+        if (refreshPromotions)
+            _ = RefreshPromotionQuoteAsync();
+    }
+
+    private async Task RefreshPromotionQuoteAsync()
+    {
+        var requestId = Interlocked.Increment(ref _promotionQuoteRequestId);
+        if (_cart.Count == 0 || _branchPicker.SelectedItem is not SalesBranchDto branch)
+        {
+            _promotionQuotePending = false;
+            _promotionQuoteFailed = false;
+            UpdatePaymentSummary();
+            return;
+        }
+
+        _promotionQuotePending = true;
+        _promotionQuoteFailed = false;
+        _statusLabel.Text = "Checking available promotions…";
+        UpdatePaymentSummary();
+        var quantities = _cart.Select(line => new CreateSaleLineRequestDto(line.Product.Id, line.Quantity)).ToArray();
+        try
+        {
+            var quotes = await _apiClient.QuotePromotionsAsync(new PromotionQuoteRequestDto(
+                branch.Id, _selectedCustomer?.Id, quantities));
+            if (IsDisposed || requestId != _promotionQuoteRequestId)
+                return;
+
+            var byProduct = quotes.ToDictionary(quote => quote.ProductId);
+            foreach (var line in _cart)
+            {
+                if (byProduct.TryGetValue(line.Product.Id, out var quote) && quote.Quantity == line.Quantity)
+                    line.ApplyPromotion(quote);
+            }
+            _promotionQuotePending = false;
+            _promotionQuoteFailed = false;
+            var removedPayments = TrimPaymentsToTotal();
+            RefreshCart(refreshPromotions: false);
+            _statusLabel.Text = removedPayments
+                ? "Payments above the discounted total were removed."
+                : quotes.Any(quote => quote.PromotionId is not null)
+                    ? "Eligible promotions applied to this sale."
+                    : string.Empty;
+        }
+        catch (Exception exception)
+        {
+            if (IsDisposed || requestId != _promotionQuoteRequestId)
+                return;
+            _promotionQuotePending = false;
+            _promotionQuoteFailed = true;
+            UpdatePaymentSummary();
+            _statusLabel.Text = "Could not confirm promotions. Refresh the cart before completing this sale.";
+            MessageBox.Show(this, exception.Message, "Could not calculate promotions",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static string CartLineSubtitle(CartLine line)
+    {
+        var text = $"{line.Product.Color}, {line.Product.Size}  ·  {TenantCurrencyFormatter.Format(line.Product.UnitPrice)} each";
+        if (line.PromotionName is null)
+            return text;
+        var discountLabel = line.PromotionDiscountType == "Percent"
+            ? $"{line.PromotionDiscountValue:0.##}% off"
+            : $"{TenantCurrencyFormatter.Format(line.PromotionDiscountPerUnit)} off";
+        return $"{text}  ·  {discountLabel}";
     }
 
     // ---- Borderless window plumbing (same as the Tenant Admin screen) ----
@@ -4052,7 +5052,10 @@ public sealed class SalesForm : Form
 
         private readonly bool _outlined;
 
-        public FieldFrame(Control input, bool outlined = true, Color? back = null)
+        public FieldFrame(
+            Control input,
+            bool outlined = true,
+            Color? back = null)
         {
             _input = input;
             _outlined = outlined;
@@ -4085,6 +5088,10 @@ public sealed class SalesForm : Form
                     // text and the tails of g, j, p, q and y are never cut off.
                     if (!box.Multiline)
                         box.AutoSize = false;
+                    break;
+                case NumericUpDown numeric:
+                    // The frame draws the outline, like every other field on this page.
+                    numeric.BorderStyle = BorderStyle.None;
                     break;
             }
 
@@ -4153,15 +5160,16 @@ public sealed class SalesForm : Form
                 }
                 else if (_input is ComboBox)
                 {
-                    // Keep the combo's client painting clear of the rounded frame. When its popup
-                    // opens, the native edit area repaints; touching the frame edge made the top
-                    // outline look thinner than the other sides.
-                    var verticalInset = (int)Math.Round(3 * scale);
+                    // A ComboBox fixes its own height (ItemHeight plus the native border) and
+                    // ignores the height passed to SetBounds, so ask for its real height and
+                    // centre that inside the frame. Forcing a smaller box made it spill over the
+                    // bottom edge, cover the rounded outline and sit its text off centre.
+                    var comboHeight = _input.Height;
                     _input.SetBounds(
                         padding,
-                        verticalInset,
+                        Math.Max(0, (Height - comboHeight) / 2),
                         innerWidth,
-                        Math.Max(1, Height - verticalInset * 2));
+                        comboHeight);
                 }
                 else if (_input is TextBox { Multiline: true })
                 {
@@ -4200,6 +5208,7 @@ public sealed class SalesForm : Form
                         overlayInset,
                         Math.Max(1, Width - overlayInset * 2),
                         Math.Max(1, Height - overlayInset * 2));
+                    _overlay.BringToFront();
                 }
             }
             finally
@@ -4487,6 +5496,82 @@ public sealed class SalesForm : Form
     /// A quiet text-only button: blue underlined words, no fill and no border. It gets a little
     /// darker when the mouse is over it. It is still a Button: Click, Enabled and focus all work.
     /// </summary>
+    /// <summary>A small rounded capsule that carries the selected customer's points balance.</summary>
+    private sealed class PointsPill : Control
+    {
+        private const int TextPadding = 12;
+        private string _caption = string.Empty;
+
+        public PointsPill()
+        {
+            SetStyle(
+                ControlStyles.UserPaint |
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+
+            Font = LabelFont;
+            ForeColor = Palette.Primary.Color;
+            Size = GetPreferredSize(Size.Empty);
+        }
+
+        [DefaultValue("")]
+        public string Caption
+        {
+            get => _caption;
+            set
+            {
+                _caption = value;
+                // The capsule is sized from its own text, so any balance (up to the ledger's
+                // limit) is drawn in full instead of being ellipsised.
+                Size = GetPreferredSize(Size.Empty);
+                Parent?.PerformLayout();
+                Invalidate();
+            }
+        }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            var measured = TextRenderer.MeasureText(
+                _caption.Length == 0 ? "0 pts" : _caption,
+                Font,
+                Size.Empty,
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            return new Size(
+                measured.Width + (TextPadding * 2) + 4,
+                Math.Max(measured.Height + 8, 26));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Parent?.BackColor ?? CardFillColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
+
+            var bounds = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            using (var path = RoundedRectangle(bounds, bounds.Height / 2f))
+            using (var fill = new SolidBrush(BrandTints.iceBlue.Color))
+            using (var border = new Pen(BrandTints.powderBlue.Color, 1f))
+            {
+                g.FillPath(fill, path);
+                g.DrawPath(border, path);
+            }
+
+            TextRenderer.DrawText(
+                g,
+                _caption,
+                Font,
+                Rectangle.Inflate(ClientRectangle, -TextPadding, 0),
+                Enabled ? ForeColor : Palette.TextSecondary.Color,
+                TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.SingleLine |
+                TextFormatFlags.NoPrefix);
+        }
+    }
+
     private sealed class LinkButton : Button
     {
         private bool _hover;
@@ -4605,6 +5690,15 @@ public sealed class SalesForm : Form
         }
     }
 
+    /// <summary>A table that paints in one go, so binding rows never shows half-drawn frames.</summary>
+    private sealed class BufferedGrid : DataGridView
+    {
+        public BufferedGrid()
+        {
+            DoubleBuffered = true;
+        }
+    }
+
     /// <summary>
     /// The shared popup card: a rounded white surface over the dimmed page, with the same heading,
     /// hairline and right-aligned footer buttons as every other dialog in the app.
@@ -4617,6 +5711,7 @@ public sealed class SalesForm : Form
         {
             Theme.ThreadFlowTheme.Apply(this);
             Theme.DialogChrome.Prepare(this);
+            DoubleBuffered = true;
 
             SuspendLayout();
 
@@ -4654,9 +5749,16 @@ public sealed class SalesForm : Form
         public Panel Body { get; }
 
         /// <summary>Adds a footer button, right-most first, like every other dialog footer.</summary>
-        public Theme.DialogButton AddButton(string text, bool primary, DialogResult result = DialogResult.None)
+        public Theme.DialogButton AddButton(
+            string text,
+            bool primary,
+            DialogResult result = DialogResult.None,
+            int horizontalPadding = 40,
+            string? widthText = null)
         {
-            var width = ScaleLogical(Theme.DialogChrome.MeasureButtonWidth(text));
+            // widthText sizes the button for a caption it will show later, so a renamed button
+            // keeps the same comfortable inner margin instead of being measured for its first text.
+            var width = ScaleLogical(Theme.DialogChrome.MeasureButtonWidth(widthText ?? text, horizontalPadding));
             var height = ScaleLogical(Theme.DialogChrome.ButtonHeight);
             var button = new Theme.DialogButton(text, primary)
             {
@@ -5504,10 +6606,39 @@ public sealed class SalesForm : Form
         }
     }
 
+    private sealed record CustomerClaimRow(string Reward, string Discount, string Points,
+        string Redeemed, LoyaltyClaimDto Source);
+
     private sealed class CartLine(SalesProductDto product, int quantity)
     {
         public SalesProductDto Product { get; } = product;
         public int Quantity { get; set; } = quantity;
+        public Guid? PromotionId { get; private set; }
+        public string? PromotionName { get; private set; }
+        public string? PromotionDiscountType { get; private set; }
+        public decimal PromotionDiscountValue { get; private set; }
+        public decimal PromotionDiscountPerUnit { get; private set; }
+        public decimal PromotionDiscountAmount { get; private set; }
+
+        public void ApplyPromotion(PromotionLineQuoteDto quote)
+        {
+            PromotionId = quote.PromotionId;
+            PromotionName = quote.PromotionName;
+            PromotionDiscountType = quote.DiscountType;
+            PromotionDiscountValue = quote.DiscountValue;
+            PromotionDiscountPerUnit = quote.DiscountPerUnit;
+            PromotionDiscountAmount = quote.DiscountAmount;
+        }
+
+        public void ClearPromotion()
+        {
+            PromotionId = null;
+            PromotionName = null;
+            PromotionDiscountType = null;
+            PromotionDiscountValue = 0m;
+            PromotionDiscountPerUnit = 0m;
+            PromotionDiscountAmount = 0m;
+        }
     }
 
     private sealed record PaymentEntry(string Method, decimal Amount);

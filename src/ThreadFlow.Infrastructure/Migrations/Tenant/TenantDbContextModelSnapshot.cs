@@ -22,6 +22,242 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Approvals.BranchOperationalRequest", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int?>("ApprovedRevision")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("BranchId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("DecidedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("DecidedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("DecisionNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<Guid?>("DestinationBranchId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Details")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<string>("Number")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<Guid?>("ProductId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<Guid?>("RelatedRecordId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("RelatedRecordLabel")
+                        .HasMaxLength(160)
+                        .HasColumnType("nvarchar(160)");
+
+                    b.Property<string>("RequestType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<DateTime>("RequestedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("RequestedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("ResultRecordId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DestinationBranchId");
+
+                    b.HasIndex("Number")
+                        .IsUnique();
+
+                    b.HasIndex("ProductId");
+
+                    b.HasIndex("RelatedRecordId");
+
+                    b.HasIndex("RelatedRecordId", "RequestType")
+                        .IsUnique()
+                        .HasFilter("[Status] = 'Pending' AND [RequestType] IN ('PurchaseOrderApproval', 'MaterialOrderApproval')");
+
+                    b.HasIndex("BranchId", "Status", "RequestedAtUtc");
+
+                    b.ToTable("BranchOperationalRequests", (string)null);
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Approvals.BranchOperationalRequestEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RequestId", "OccurredAtUtc");
+
+                    b.ToTable("BranchOperationalRequestEvents", (string)null);
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Approvals.SaleApprovalRequest", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("AppliedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("BranchId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("DecidedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("DecidedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("DecisionNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<string>("Number")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("RequestType")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<decimal>("RequestedAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<DateTime>("RequestedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("RequestedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("ResultSaleReturnId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("SaleId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("SaleLineId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Number")
+                        .IsUnique();
+
+                    b.HasIndex("SaleId");
+
+                    b.HasIndex("SaleLineId");
+
+                    b.HasIndex("SaleId", "RequestType")
+                        .IsUnique()
+                        .HasFilter("[Status] = 'Pending'");
+
+                    b.HasIndex("BranchId", "Status", "RequestedAtUtc");
+
+                    b.ToTable("SaleApprovalRequests", (string)null);
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Approvals.SaleApprovalRequestEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RequestId", "OccurredAtUtc");
+
+                    b.ToTable("SaleApprovalRequestEvents", (string)null);
+                });
+
             modelBuilder.Entity("ThreadFlow.Domain.Modules.Crm.Customer", b =>
                 {
                     b.Property<Guid>("Id")
@@ -181,6 +417,10 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
 
+                    b.Property<decimal>("DiscountAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
@@ -201,6 +441,72 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
                         .IsUnique();
 
                     b.ToTable("LoyaltyRewards", (string)null);
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Crm.LoyaltyRewardClaim", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("DiscountAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int>("PointsCost")
+                        .HasColumnType("int");
+
+                    b.Property<Guid?>("ReservationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("ReservedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("ReservedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("RewardId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("RewardName")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<Guid?>("SaleId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<DateTime?>("UsedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("UsedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReservationId");
+
+                    b.HasIndex("RewardId");
+
+                    b.HasIndex("SaleId");
+
+                    b.HasIndex("CustomerId", "Status", "CreatedAtUtc");
+
+                    b.ToTable("LoyaltyRewardClaims", (string)null);
                 });
 
             modelBuilder.Entity("ThreadFlow.Domain.Modules.Crm.LoyaltyTransaction", b =>
@@ -236,6 +542,9 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
                         .HasMaxLength(80)
                         .HasColumnType("nvarchar(80)");
 
+                    b.Property<Guid?>("RewardClaimId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid?>("RewardId")
                         .HasColumnType("uniqueidentifier");
 
@@ -256,11 +565,13 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
 
                     b.HasIndex("LoyaltyAccountId");
 
+                    b.HasIndex("RewardClaimId");
+
                     b.HasIndex("RewardId");
 
                     b.HasIndex("SaleId")
                         .IsUnique()
-                        .HasFilter("[SaleId] IS NOT NULL");
+                        .HasFilter("[SaleId] IS NOT NULL AND [Type] = 'Earned'");
 
                     b.HasIndex("CustomerId", "OccurredAtUtc");
 
@@ -480,6 +791,11 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
 
                     b.Property<DateTime?>("OrderedAtUtc")
                         .HasColumnType("datetime2");
+
+                    b.Property<int>("Revision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -710,6 +1026,11 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
                     b.Property<DateTime?>("OrderedAtUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<int>("Revision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(24)
@@ -871,6 +1192,215 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
                         .IsUnique();
 
                     b.ToTable("Branches", (string)null);
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Management.Promotion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("BranchId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("DiscountType")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<decimal>("DiscountValue")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<DateTime>("EffectiveFromUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("EffectiveToUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Eligibility")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<Guid?>("ProductId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BranchId");
+
+                    b.HasIndex("ProductId");
+
+                    b.HasIndex("EffectiveFromUtc", "EffectiveToUtc");
+
+                    b.HasIndex("Scope", "BranchId", "IsActive");
+
+                    b.ToTable("Promotions", (string)null);
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Management.RetentionAction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("BranchId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("CompletedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("DueDateUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("OutcomeNotes")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<string>("PlannedAction")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<string>("ResponsibleTeam")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("nvarchar(160)");
+
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<string>("SourceInsight")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<DateTime>("StartDateUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<string>("TargetDescription")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("TargetSegment")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BranchId");
+
+                    b.HasIndex("Scope", "BranchId");
+
+                    b.HasIndex("Status", "DueDateUtc");
+
+                    b.ToTable("RetentionActions", (string)null);
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Management.RetentionActionCustomer", b =>
+                {
+                    b.Property<Guid>("RetentionActionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("RetentionActionId", "CustomerId");
+
+                    b.HasIndex("CustomerId");
+
+                    b.ToTable("RetentionActionCustomers", (string)null);
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Management.RetentionActionEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<string>("FromStatus")
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("RetentionActionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ToStatus")
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RetentionActionId", "OccurredAtUtc");
+
+                    b.ToTable("RetentionActionEvents", (string)null);
                 });
 
             modelBuilder.Entity("ThreadFlow.Domain.Modules.Manufacturing.ProductRecipe", b =>
@@ -1228,6 +1758,10 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<decimal>("PromotionDiscountAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<string>("DiscountReason")
                         .IsRequired()
                         .HasMaxLength(500)
@@ -1235,6 +1769,17 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
 
                     b.Property<DateTime>("OccurredAtUtc")
                         .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("RewardClaimId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("RewardDiscountAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("RewardName")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
 
                     b.Property<string>("SaleNumber")
                         .IsRequired()
@@ -1268,6 +1813,8 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
 
                     b.HasIndex("CustomerId");
 
+                    b.HasIndex("RewardClaimId");
+
                     b.HasIndex("SaleNumber")
                         .IsUnique();
 
@@ -1283,6 +1830,21 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
                     b.Property<decimal>("LineTotal")
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal>("PromotionDiscountAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal>("PromotionDiscountPerUnit")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("PromotionName")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<Guid?>("PromotionId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<Guid>("ProductId")
                         .HasColumnType("uniqueidentifier");
@@ -1300,6 +1862,8 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
                     b.HasKey("Id");
 
                     b.HasIndex("ProductId");
+
+                    b.HasIndex("PromotionId");
 
                     b.HasIndex("SaleId");
 
@@ -1406,6 +1970,63 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
                     b.ToTable("SaleReturnLines", (string)null);
                 });
 
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Approvals.BranchOperationalRequest", b =>
+                {
+                    b.HasOne("ThreadFlow.Domain.Modules.Management.Branch", null)
+                        .WithMany()
+                        .HasForeignKey("BranchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("ThreadFlow.Domain.Modules.Management.Branch", null)
+                        .WithMany()
+                        .HasForeignKey("DestinationBranchId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("ThreadFlow.Domain.Modules.Sales.Product", null)
+                        .WithMany()
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Approvals.BranchOperationalRequestEvent", b =>
+                {
+                    b.HasOne("ThreadFlow.Domain.Modules.Approvals.BranchOperationalRequest", null)
+                        .WithMany()
+                        .HasForeignKey("RequestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Approvals.SaleApprovalRequest", b =>
+                {
+                    b.HasOne("ThreadFlow.Domain.Modules.Management.Branch", null)
+                        .WithMany()
+                        .HasForeignKey("BranchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("ThreadFlow.Domain.Modules.Sales.Sale", null)
+                        .WithMany()
+                        .HasForeignKey("SaleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("ThreadFlow.Domain.Modules.Sales.SaleLine", null)
+                        .WithMany()
+                        .HasForeignKey("SaleLineId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Approvals.SaleApprovalRequestEvent", b =>
+                {
+                    b.HasOne("ThreadFlow.Domain.Modules.Approvals.SaleApprovalRequest", null)
+                        .WithMany()
+                        .HasForeignKey("RequestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("ThreadFlow.Domain.Modules.Crm.CustomerInteraction", b =>
                 {
                     b.HasOne("ThreadFlow.Domain.Modules.Management.Branch", null)
@@ -1428,6 +2049,21 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Crm.LoyaltyRewardClaim", b =>
+                {
+                    b.HasOne("ThreadFlow.Domain.Modules.Crm.Customer", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("ThreadFlow.Domain.Modules.Crm.LoyaltyReward", null)
+                        .WithMany()
+                        .HasForeignKey("RewardId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("ThreadFlow.Domain.Modules.Crm.LoyaltyTransaction", b =>
                 {
                     b.HasOne("ThreadFlow.Domain.Modules.Crm.Customer", null)
@@ -1441,6 +2077,11 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
                         .HasForeignKey("LoyaltyAccountId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("ThreadFlow.Domain.Modules.Crm.LoyaltyRewardClaim", null)
+                        .WithMany()
+                        .HasForeignKey("RewardClaimId")
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.HasOne("ThreadFlow.Domain.Modules.Crm.LoyaltyReward", null)
                         .WithMany()
@@ -1657,6 +2298,51 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Management.Promotion", b =>
+                {
+                    b.HasOne("ThreadFlow.Domain.Modules.Management.Branch", null)
+                        .WithMany()
+                        .HasForeignKey("BranchId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("ThreadFlow.Domain.Modules.Sales.Product", null)
+                        .WithMany()
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Management.RetentionAction", b =>
+                {
+                    b.HasOne("ThreadFlow.Domain.Modules.Management.Branch", null)
+                        .WithMany()
+                        .HasForeignKey("BranchId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Management.RetentionActionCustomer", b =>
+                {
+                    b.HasOne("ThreadFlow.Domain.Modules.Crm.Customer", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("ThreadFlow.Domain.Modules.Management.RetentionAction", null)
+                        .WithMany("Customers")
+                        .HasForeignKey("RetentionActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Management.RetentionActionEvent", b =>
+                {
+                    b.HasOne("ThreadFlow.Domain.Modules.Management.RetentionAction", null)
+                        .WithMany("Events")
+                        .HasForeignKey("RetentionActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("ThreadFlow.Domain.Modules.Manufacturing.ProductRecipe", b =>
                 {
                     b.HasOne("ThreadFlow.Domain.Modules.Sales.Product", null)
@@ -1784,6 +2470,11 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("ThreadFlow.Domain.Modules.Management.Promotion", null)
+                        .WithMany()
+                        .HasForeignKey("PromotionId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("ThreadFlow.Domain.Modules.Sales.Sale", null)
                         .WithMany("Lines")
                         .HasForeignKey("SaleId")
@@ -1843,6 +2534,13 @@ namespace ThreadFlow.Infrastructure.Migrations.Tenant
             modelBuilder.Entity("ThreadFlow.Domain.Modules.Inventory.PurchaseOrder", b =>
                 {
                     b.Navigation("Lines");
+                });
+
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.Management.RetentionAction", b =>
+                {
+                    b.Navigation("Customers");
+
+                    b.Navigation("Events");
                 });
 
             modelBuilder.Entity("ThreadFlow.Domain.Modules.Manufacturing.ProductRecipe", b =>

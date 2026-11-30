@@ -3,7 +3,9 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ThreadFlow.Api.Authentication;
+using ThreadFlow.Api.Modules.ManagementApprovalsReporting;
 using ThreadFlow.Api.Tenancy;
+using ThreadFlow.Domain.Modules.Approvals;
 using ThreadFlow.Domain.Modules.Inventory;
 using ThreadFlow.Infrastructure.Tenancy;
 using ThreadFlow.Infrastructure.data.Tenant;
@@ -17,6 +19,7 @@ namespace ThreadFlow.Api.Controllers;
 public sealed class InventoryMaterialsController(
     TenantDbContext db,
     TenantBranchAssignmentService branchAssignments,
+    OperationalRequestService approvalRequests,
     ICurrentTenantContext currentTenant) : ControllerBase
 {
     [HttpGet]
@@ -160,10 +163,21 @@ public sealed class InventoryMaterialsController(
     {
         var order = await db.MaterialPurchaseOrders.Include(x => x.Lines).SingleOrDefaultAsync(x => x.Id == id, ct);
         if (order is null) return NotFound(new { error = "Material purchase order not found." });
-        if (order.Status != "Draft") return Conflict(new { error = "Only draft material orders can be edited." });
+        if (order.Status is not ("Draft" or "Rejected" or "PendingApproval" or "Approved"))
+            return Conflict(new { error = "Only drafts, rejected, pending or approved material orders can be edited." });
         if (order.BranchId != request.BranchId || !await IsAllowedBranchAsync(order.BranchId, ct)) return Forbid();
         var prices = await ValidateMaterialPurchaseOrderAsync(request, ct);
         if (prices.Error is not null) return BadRequest(new { error = prices.Error });
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        // Editing changes the reviewed contents, so any older decision no longer applies.
+        if (order.Status is "PendingApproval" or "Approved")
+        {
+            await approvalRequests.InvalidateForEditAsync(
+                order.Id, BranchOperationalRequest.MaterialOrderApprovalType, UserId() ?? Guid.Empty,
+                "Material order edited; its approval was invalidated and must be requested again.", ct);
+        }
+        order.Status = "Draft";
+        order.Revision++;
         order.SupplierId = request.SupplierId;
         order.ExpectedAtUtc = request.ExpectedAtUtc;
         order.Notes = request.Notes?.Trim() ?? string.Empty;
@@ -175,7 +189,42 @@ public sealed class InventoryMaterialsController(
             UnitCost = prices.Values[x.MaterialId]
         }));
         await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return Ok((await ToPurchaseOrderDtosAsync([order], ct)).Single());
+    }
+
+    [HttpPost("purchase-orders/{id:guid}/submit-approval")]
+    public async Task<IActionResult> SubmitPurchaseOrderForApproval(
+        Guid id, [FromBody] SubmitMaterialOrderApprovalRequest request, CancellationToken ct)
+    {
+        var order = await db.MaterialPurchaseOrders.Include(x => x.Lines).SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (order is null) return NotFound(new { error = "Material purchase order not found." });
+        if (!await IsAllowedBranchAsync(order.BranchId, ct)) return Forbid();
+
+        try
+        {
+            await approvalRequests.CreateAsync(
+                new CreateOperationalRequestCommand(
+                    order.BranchId,
+                    BranchOperationalRequest.MaterialOrderApprovalType,
+                    request.Note,
+                    order.Id),
+                UserId() ?? Guid.Empty,
+                ct);
+            return NoContent();
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = exception.Message });
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new { error = exception.Message });
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Conflict(new { error = exception.Message });
+        }
     }
 
     [HttpPost("purchase-orders/{id:guid}/place")]
@@ -184,7 +233,11 @@ public sealed class InventoryMaterialsController(
         var order = await db.MaterialPurchaseOrders.SingleOrDefaultAsync(x => x.Id == id, ct);
         if (order is null) return NotFound(new { error = "Material purchase order not found." });
         if (!await IsAllowedBranchAsync(order.BranchId, ct)) return Forbid();
-        if (order.Status != "Draft") return Conflict(new { error = "Only a draft can be placed." });
+        if (order.Status != "Approved")
+            return Conflict(new { error = "This material order must be approved by the Branch Manager before it can be placed." });
+        if (!await approvalRequests.HasCurrentApprovalAsync(
+                order.Id, order.BranchId, BranchOperationalRequest.MaterialOrderApprovalType, order.Revision, ct))
+            return Conflict(new { error = "The approval does not cover the current contents of this order. Submit it for approval again." });
         if (order.ExpectedAtUtc is DateTime expected && expected.ToLocalTime().Date < DateTime.Today)
             return BadRequest(new { error = "Expected delivery cannot be before today." });
         order.Status = "Ordered";
@@ -200,6 +253,12 @@ public sealed class InventoryMaterialsController(
         if (order is null) return NotFound(new { error = "Material purchase order not found." });
         if (!await IsAllowedBranchAsync(order.BranchId, ct)) return Forbid();
         if (order.Status is "Received" or "Cancelled") return Conflict(new { error = "This material order cannot be cancelled." });
+        if (order.Status is "PendingApproval" or "Approved")
+        {
+            await approvalRequests.InvalidateForEditAsync(
+                order.Id, BranchOperationalRequest.MaterialOrderApprovalType, UserId() ?? Guid.Empty,
+                "Material order cancelled.", ct);
+        }
         order.Status = "Cancelled";
         await db.SaveChangesAsync(ct);
         return NoContent();
@@ -508,6 +567,7 @@ public sealed record MaterialOfferRequest(Guid SupplierId, decimal UnitCost);
 public sealed record ReplaceMaterialOffersRequest(List<MaterialOfferRequest> Offers);
 public sealed record SetMaterialReorderLevelRequest(decimal ReorderLevel);
 public sealed record AdjustMaterialStockRequest(Guid BranchId, Guid MaterialId, decimal QuantityChange, string Reason, string? Reference);
+public sealed record SubmitMaterialOrderApprovalRequest(string? Note);
 public sealed record SaveMaterialPurchaseOrderLineRequest(Guid MaterialId, decimal Quantity);
 public sealed record SaveMaterialPurchaseOrderRequest(Guid BranchId, Guid SupplierId, DateTime? ExpectedAtUtc, string? Notes, List<SaveMaterialPurchaseOrderLineRequest> Lines);
 public sealed record ReceiveMaterialPurchaseOrderLineRequest(Guid PurchaseOrderLineId, decimal Quantity);

@@ -14,7 +14,7 @@ namespace ThreadFlow.WinForms;
 /// account card as the Tenant Admin workspace. The sidebar only shows the modules this account's
 /// roles allow: customer interactions, sales, business or branch performance, and branch management.
 /// </summary>
-public sealed class TenantOwnerManagerForm : Form
+public sealed partial class TenantOwnerManagerForm : Form
 {
 
     // All sizes below are written for 96 DPI (100% scaling).
@@ -73,6 +73,7 @@ public sealed class TenantOwnerManagerForm : Form
     private readonly CustomerInteractionsApiClient _interactionsApi = new();
     private readonly SalesReportsApiClient _reportsApi = new();
     private readonly TenantBranchesApiClient _branchesApi = new();
+    private readonly BranchManagerSetupApiClient _managerSetupApi = new();
     private readonly TenantCurrencyApiClient _currencyApi = new();
 
     // What this account can use, decided by its roles.
@@ -113,7 +114,10 @@ public sealed class TenantOwnerManagerForm : Form
     private readonly RoundedButton _newBranch = MakeSecondaryButton("New branch");
     private readonly RoundedButton _toggleBranchStatus = MakeSecondaryButton("Deactivate");
     private readonly RoundedButton _refreshBranches = MakeSecondaryButton("Refresh");
+    private readonly ComboBox _branchManager = new SelectBox();
+    private readonly RoundedButton _assignManager = MakeSecondaryButton("Assign manager");
     private readonly Label _branchesStatus = new();
+    private List<BranchManagerRowDto> _branchManagerRows = [];
     private readonly Panel _branchesGridCard = new();
     private readonly Panel _branchesFooterDivider = new();
 
@@ -122,9 +126,13 @@ public sealed class TenantOwnerManagerForm : Form
     private readonly Panel _content = new ResizeEdgePanel();
     private readonly Panel _sidebar = new ResizeEdgePanel();
     private readonly Panel _sidebarEdge = new();
+    private readonly SidebarNavButton _navOverview = new("Overview", NavIcon.Overview);
+    private readonly SidebarNavButton _navApprovals = new("Approvals", NavIcon.Approvals);
+    private readonly SidebarNavButton _navPromotions = new("Prices & Promotions", NavIcon.Promotions);
     private readonly SidebarNavButton _navInteractions = new("Customer Interactions", NavIcon.Interactions);
     private readonly SidebarNavButton _navSales = new("Sales", NavIcon.Sales);
     private readonly SidebarNavButton _navPerformance = new("Business Performance", NavIcon.Performance);
+    private readonly SidebarNavButton _navInsights = new("CRM Insights & Retention", NavIcon.Insights);
     private readonly SidebarNavButton _navBranches = new("Manage Branches", NavIcon.Branches);
     private readonly SidebarNavButton _navLogout = new("Log out", NavIcon.LogOut);
     private readonly HeaderSearchBox _search = new("Search branches");
@@ -156,9 +164,13 @@ public sealed class TenantOwnerManagerForm : Form
 
     private enum NavIcon
     {
+        Overview,
+        Approvals,
+        Promotions,
         Interactions,
         Sales,
         Performance,
+        Insights,
         Branches,
         LogOut
     }
@@ -166,12 +178,21 @@ public sealed class TenantOwnerManagerForm : Form
     private enum WorkspaceView
     {
         Home,
+        Overview,
+        Approvals,
+        Promotions,
         Interactions,
         Performance,
+        Insights,
         Branches
     }
 
-    private sealed record BranchGridRow(Guid Id, string Code, string Name, string Status);
+    private sealed record BranchGridRow(Guid Id, string Code, string Name, string Status, string Manager);
+
+    private sealed record BranchManagerOption(Guid UserId, string Email)
+    {
+        public override string ToString() => Email;
+    }
 
     public TenantOwnerManagerForm()
     {
@@ -239,6 +260,18 @@ public sealed class TenantOwnerManagerForm : Form
 
             if (_isBranchManager)
                 await LoadReportBranchesAsync();
+
+            if (_isOwnerManager)
+            {
+                await LoadOwnerFiltersAsync();
+                await RefreshOverviewAsync();
+                await LoadApprovalsAsync();
+                await LoadPromotionCatalogAsync();
+                await RefreshPromotionsAsync();
+                await LoadCompanyPerformanceAsync();
+                await LoadInsightsAsync();
+                await RefreshRetentionAsync();
+            }
         };
     }
 
@@ -277,21 +310,33 @@ public sealed class TenantOwnerManagerForm : Form
         };
 
         BuildHomePage(contentWidth);
+        if (_isOwnerManager)
+        {
+            BuildOverviewPage(contentWidth);
+            BuildApprovalsPage(contentWidth);
+            BuildPromotionsPage(contentWidth);
+            BuildInsightsPage(contentWidth);
+        }
+
         if (_canUseCustomerService)
             BuildInteractionsPage(contentWidth);
-        if (_canViewReports)
+        if (_canViewReports && !_isOwnerManager)
             BuildPerformancePage(contentWidth);
+        if (_isOwnerManager)
+            BuildCompanyPerformancePage(contentWidth);
         if (_canManageBranches)
             BuildBranchesPage(contentWidth);
 
         _content.Controls.AddRange([
             _sidebar, _sidebarEdge, _title, _subtitle, headerDivider,
-            .. _homePageControls, .. _interactionsPageControls,
-            .. _performancePageControls, .. _branchesPageControls
+            .. _homePageControls, .. _overviewPageControls, .. _approvalsPageControls,
+            .. _promotionsPageControls, .. _interactionsPageControls,
+            .. _performancePageControls, .. _insightsPageControls, .. _branchesPageControls
         ]);
 
         // The first module this account can use is the page that opens first.
-        ShowView(_canUseCustomerService ? WorkspaceView.Interactions
+        ShowView(_isOwnerManager ? WorkspaceView.Overview
+            : _canUseCustomerService ? WorkspaceView.Interactions
             : _canViewReports ? WorkspaceView.Performance
             : WorkspaceView.Home);
 
@@ -307,12 +352,32 @@ public sealed class TenantOwnerManagerForm : Form
     {
         _currentView = view;
 
+        _navOverview.Active = view == WorkspaceView.Overview;
+        _navApprovals.Active = view == WorkspaceView.Approvals;
+        _navPromotions.Active = view == WorkspaceView.Promotions;
         _navInteractions.Active = view == WorkspaceView.Interactions;
         _navPerformance.Active = view == WorkspaceView.Performance;
+        _navInsights.Active = view == WorkspaceView.Insights;
         _navBranches.Active = view == WorkspaceView.Branches;
 
         switch (view)
         {
+            case WorkspaceView.Overview:
+                _title.Text = "Company overview";
+                _subtitle.Text = "Company-wide sales, approvals and branch activity for the whole company.";
+                break;
+            case WorkspaceView.Approvals:
+                _title.Text = "Approvals";
+                _subtitle.Text = "Review operational requests and sale changes from every branch.";
+                break;
+            case WorkspaceView.Promotions:
+                _title.Text = "Prices & promotions";
+                _subtitle.Text = "Company selling-price promotions. Catalog prices stay in Inventory/Purchasing.";
+                break;
+            case WorkspaceView.Insights:
+                _title.Text = "CRM insights & retention";
+                _subtitle.Text = "Customer analytics, loyalty and saved retention plans for the company.";
+                break;
             case WorkspaceView.Interactions:
                 _title.Text = "Customer interactions";
                 _subtitle.Text = "Log a customer inquiry, complaint, or feedback.";
@@ -337,8 +402,12 @@ public sealed class TenantOwnerManagerForm : Form
         _search.Visible = view == WorkspaceView.Branches;
 
         SetPageVisible(_homePageControls, view == WorkspaceView.Home);
+        SetPageVisible(_overviewPageControls, view == WorkspaceView.Overview);
+        SetPageVisible(_approvalsPageControls, view == WorkspaceView.Approvals);
+        SetPageVisible(_promotionsPageControls, view == WorkspaceView.Promotions);
         SetPageVisible(_interactionsPageControls, view == WorkspaceView.Interactions);
         SetPageVisible(_performancePageControls, view == WorkspaceView.Performance);
+        SetPageVisible(_insightsPageControls, view == WorkspaceView.Insights);
         SetPageVisible(_branchesPageControls, view == WorkspaceView.Branches);
     }
 
@@ -460,20 +529,34 @@ public sealed class TenantOwnerManagerForm : Form
 
         _navPerformance.Text = _isBranchManager ? "Branch Performance" : "Business Performance";
 
+        _navOverview.Click += (_, _) => ShowView(WorkspaceView.Overview);
+        _navApprovals.Click += (_, _) => ShowView(WorkspaceView.Approvals);
+        _navPromotions.Click += (_, _) => ShowView(WorkspaceView.Promotions);
         _navInteractions.Click += (_, _) => ShowView(WorkspaceView.Interactions);
         _navSales.Click += (_, _) => OpenSales(); // Sales is its own window, so it never becomes the active page.
         _navPerformance.Click += (_, _) => ShowView(WorkspaceView.Performance);
+        _navInsights.Click += (_, _) => ShowView(WorkspaceView.Insights);
         _navBranches.Click += (_, _) => ShowView(WorkspaceView.Branches);
         _navLogout.Click += (_, _) => LogOut();
 
-        // Only the modules this account's roles allow, in the order the old buttons were in.
+        // Only the modules this account's roles allow, in workflow order. The Owner/Manager gets
+        // the company-wide areas first; a Branch Manager keeps only its branch modules.
         var navItems = new List<SidebarNavButton>();
+        if (_isOwnerManager)
+        {
+            navItems.Add(_navOverview);
+            navItems.Add(_navApprovals);
+            navItems.Add(_navPromotions);
+        }
+
         if (_canUseCustomerService)
             navItems.Add(_navInteractions);
         if (_canUseSales)
             navItems.Add(_navSales);
         if (_canViewReports)
             navItems.Add(_navPerformance);
+        if (_isOwnerManager)
+            navItems.Add(_navInsights);
         if (_canManageBranches)
             navItems.Add(_navBranches);
 
@@ -630,14 +713,16 @@ public sealed class TenantOwnerManagerForm : Form
         _branchesGrid.Dock = DockStyle.Fill;
 
         _branchesGridCard.Location = new Point(ContentLeft, HeaderHeight);
-        _branchesGridCard.Size = new Size(contentWidth, FormHeight - HeaderHeight - InviteFooterHeight);
+        // One extra row holds the branch manager assignment.
+        const int branchesFooterHeight = InviteFooterHeight + 44;
+        _branchesGridCard.Size = new Size(contentWidth, FormHeight - HeaderHeight - branchesFooterHeight);
         _branchesGridCard.BackColor = Palette.BackgroundSecondary.Color;
         _branchesGridCard.Padding = Padding.Empty;
         _branchesGridCard.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         _branchesGridCard.Controls.Add(_branchesGrid);
 
         _branchesFooterDivider.BackColor = BrandTints.iceBlue.Color;
-        _branchesFooterDivider.Location = new Point(ContentLeft, FormHeight - InviteFooterHeight + 16);
+        _branchesFooterDivider.Location = new Point(ContentLeft, FormHeight - branchesFooterHeight + 16);
         _branchesFooterDivider.Size = new Size(contentWidth, 1);
         _branchesFooterDivider.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
 
@@ -674,6 +759,19 @@ public sealed class TenantOwnerManagerForm : Form
             Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
         };
 
+        var managerLabel = MakeFieldLabel("Branch manager", new Point(ContentLeft, FormHeight - 176));
+        managerLabel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+        var managerField = new FieldFrame(_branchManager)
+        {
+            Location = new Point(ContentLeft, FormHeight - 154),
+            Size = new Size(320, ButtonHeight),
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Left
+        };
+        _assignManager.Location = new Point(ContentLeft + 330, FormHeight - 154);
+        _assignManager.Size = new Size(140, ButtonHeight);
+        _assignManager.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+        _assignManager.Click += async (_, _) => await AssignBranchManagerAsync();
+
         _toggleBranchStatus.Location = new Point(toggleLeft, FormHeight - 102);
         _toggleBranchStatus.Size = new Size(toggleWidth, ButtonHeight);
         _toggleBranchStatus.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
@@ -695,6 +793,7 @@ public sealed class TenantOwnerManagerForm : Form
         _branchesPageControls =
         [
             _refreshBranches, _branchesGridCard, _branchesFooterDivider,
+            managerLabel, managerField, _assignManager,
             codeLabel, codeField, nameLabel, nameField,
             _toggleBranchStatus, _newBranch, _saveBranch, _branchesStatus
         ];
@@ -930,6 +1029,7 @@ public sealed class TenantOwnerManagerForm : Form
         AddGridColumn(_branchesGrid, nameof(BranchGridRow.Code), "Branch code", fill, 100, 100);
         AddGridColumn(_branchesGrid, nameof(BranchGridRow.Name), "Branch name", fill, 200, 120);
         AddGridColumn(_branchesGrid, nameof(BranchGridRow.Status), "Status", fill, 100, 100);
+        AddGridColumn(_branchesGrid, nameof(BranchGridRow.Manager), "Branch manager", fill, 220, 150, wrap: true);
     }
 
     private static void AddGridColumn(
@@ -940,7 +1040,8 @@ public sealed class TenantOwnerManagerForm : Form
         float fillWeight,
         int minimumWidth,
         bool wrap = false,
-        string? format = null)
+        string? format = null,
+        bool alignRight = false)
     {
         grid.Columns.Add(new DataGridViewTextBoxColumn
         {
@@ -954,6 +1055,9 @@ public sealed class TenantOwnerManagerForm : Form
             SortMode = DataGridViewColumnSortMode.Automatic,
             DefaultCellStyle =
             {
+                Alignment = alignRight
+                    ? DataGridViewContentAlignment.MiddleRight
+                    : DataGridViewContentAlignment.MiddleLeft,
                 Format = format ?? string.Empty,
                 WrapMode = wrap ? DataGridViewTriState.True : DataGridViewTriState.False
             }
@@ -1151,6 +1255,17 @@ public sealed class TenantOwnerManagerForm : Form
         if (_canManageBranches)
             ApplyGridMetrics(_branchesGrid);
 
+        if (_isOwnerManager)
+        {
+            ApplyGridMetrics(_overviewGrid);
+            ApplyGridMetrics(_approvalsGrid);
+            ApplyGridMetrics(_promotionsGrid);
+            ApplyGridMetrics(_companyBranchGrid);
+            ApplyGridMetrics(_companyDetailGrid);
+            ApplyGridMetrics(_insightsDetailGrid);
+            ApplyGridMetrics(_retentionGrid);
+        }
+
         // Windows 11 (build 22000+) rounds window corners by default; ask for square corners.
         // Older versions ignore this.
         if (Environment.OSVersion.Version.Build >= 22000)
@@ -1286,6 +1401,24 @@ public sealed class TenantOwnerManagerForm : Form
         try
         {
             _branches = await _branchesApi.GetAllAsync();
+            var preflight = await _managerSetupApi.GetPreflightAsync();
+            _branchManagerRows = preflight.Branches.ToList();
+            var selectedManager = (_branchManager.SelectedItem as BranchManagerOption)?.UserId;
+            _branchManager.Items.Clear();
+            foreach (var candidate in preflight.Candidates)
+                _branchManager.Items.Add(new BranchManagerOption(candidate.UserId, candidate.Email));
+            if (selectedManager is Guid keepManager)
+            {
+                for (var i = 0; i < _branchManager.Items.Count; i++)
+                {
+                    if (_branchManager.Items[i] is BranchManagerOption option && option.UserId == keepManager)
+                    {
+                        _branchManager.SelectedIndex = i;
+                        break;
+                    }
+                }
+            }
+
             BindBranches();
             LoadBranchSelection();
         }
@@ -1308,20 +1441,28 @@ public sealed class TenantOwnerManagerForm : Form
         var searching = query.Length > 0;
         var rows = _branches
             .Select(branch => new BranchGridRow(
-                branch.Id, branch.Code, branch.Name, branch.IsActive ? "Active" : "Inactive"))
+                branch.Id,
+                branch.Code,
+                branch.Name,
+                branch.IsActive ? "Active" : "Inactive",
+                _branchManagerRows.FirstOrDefault(row => row.BranchId == branch.Id)?.ManagerEmail
+                    ?? (branch.IsActive ? "Not assigned" : "—")))
             .ToList();
         var visibleRows = searching
-            ? rows.Where(row => MatchesSearch(query, row.Code, row.Name, row.Status)).ToList()
+            ? rows.Where(row => MatchesSearch(query, row.Code, row.Name, row.Status, row.Manager)).ToList()
             : rows;
 
         _branchesGrid.DataSource = null;
         _branchesGrid.DataSource = visibleRows;
         SizeColumnsToContent(_branchesGrid);
+        var unassigned = _branchManagerRows.Count(row => row.IsActive && row.ManagerUserId is null);
         _branchesStatus.Text = searching
             ? visibleRows.Count == 0
                 ? $"No branches match \"{query}\"."
                 : $"Showing {visibleRows.Count} matching branch(es)."
-            : $"{_branches.Count} branch(es). Select a row to edit it.";
+            : unassigned == 0
+                ? $"{_branches.Count} branch(es), each with an assigned manager."
+                : $"{_branches.Count} branch(es). {unassigned} active branch(es) still need a Branch Manager.";
     }
 
     private async Task SaveBranchAsync()
@@ -1337,7 +1478,19 @@ public sealed class TenantOwnerManagerForm : Form
         _saveBranch.Enabled = false;
         try
         {
-            var request = new SaveTenantBranchDto(code, name);
+            // A new active branch opens with its manager in the same call. Editing a branch's
+            // name or code does not change its manager; that has its own audited action.
+            var managerId = _selectedBranchId is null
+                ? (_branchManager.SelectedItem as BranchManagerOption)?.UserId
+                : null;
+            if (_selectedBranchId is null && managerId is null)
+            {
+                _branchesStatus.Text = "Choose the Branch Manager for the new branch.";
+                _saveBranch.Enabled = true;
+                return;
+            }
+
+            var request = new SaveTenantBranchDto(code, name, managerId);
             if (_selectedBranchId is Guid id)
                 await _branchesApi.UpdateAsync(id, request);
             else
@@ -1402,6 +1555,22 @@ public sealed class TenantOwnerManagerForm : Form
         _branchName.Text = branch.Name;
         _toggleBranchStatus.Enabled = true;
         _toggleBranchStatus.Text = branch.IsActive ? "Deactivate" : "Activate";
+
+        // Point the manager picker at whoever runs this branch today.
+        var currentManager = _branchManagerRows
+            .FirstOrDefault(row => row.BranchId == branch.Id)?.ManagerUserId;
+        _branchManager.SelectedIndex = -1;
+        if (currentManager is Guid managerId)
+        {
+            for (var i = 0; i < _branchManager.Items.Count; i++)
+            {
+                if (_branchManager.Items[i] is BranchManagerOption option && option.UserId == managerId)
+                {
+                    _branchManager.SelectedIndex = i;
+                    break;
+                }
+            }
+        }
     }
 
     private TenantBranchDto? GetSelectedBranch() =>
@@ -1416,8 +1585,49 @@ public sealed class TenantOwnerManagerForm : Form
         _selectedBranchId = null;
         _branchCode.Clear();
         _branchName.Clear();
+        _branchManager.SelectedIndex = -1;
         _toggleBranchStatus.Enabled = false;
-        _branchesStatus.Text = "Enter a unique code and name for the new branch.";
+        _branchesStatus.Text = "Enter a unique code and name, then choose the Branch Manager for the new branch.";
+    }
+
+    /// <summary>
+    /// Points the selected branch at another Branch Manager. The API ends the previous
+    /// assignment and records the replacement, so a branch is never left without one.
+    /// </summary>
+    private async Task AssignBranchManagerAsync()
+    {
+        var branch = GetSelectedBranch();
+        if (branch is null)
+        {
+            _branchesStatus.Text = "Select the branch to assign a manager to.";
+            return;
+        }
+
+        if (_branchManager.SelectedItem is not BranchManagerOption manager)
+        {
+            _branchesStatus.Text = "Choose the employee who will manage this branch.";
+            return;
+        }
+
+        _assignManager.Enabled = false;
+        try
+        {
+            await _managerSetupApi.AssignAsync(
+                branch.Id,
+                manager.UserId,
+                $"Assigned from branch management by the company administrator.");
+            await RefreshBranchesAsync();
+            _branchesStatus.Text = $"{manager.Email} now manages {branch.Name}.";
+        }
+        catch (HttpRequestException exception)
+        {
+            MessageBox.Show(exception.Message, "Could not assign manager",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _assignManager.Enabled = true;
+        }
     }
 
     // ---- Control factories (same as the platform admin screen) ----
@@ -1708,6 +1918,74 @@ public sealed class TenantOwnerManagerForm : Form
                             new PointF(cx - doorHalf, doorTop),
                             new PointF(cx + doorHalf, doorTop),
                             new PointF(cx + doorHalf, shopBottom)
+                        ]);
+                        break;
+                    }
+
+                case NavIcon.Overview:
+                    {
+                        // Four small panels: the company at a glance.
+                        var gap = 2.5f * scale;
+                        var cell = (bounds.Width - gap) / 2f;
+                        for (var row = 0; row < 2; row++)
+                        for (var column = 0; column < 2; column++)
+                        {
+                            var square = new RectangleF(
+                                bounds.X + column * (cell + gap),
+                                bounds.Y + row * (cell + gap),
+                                cell,
+                                cell);
+                            using var path = RoundedRectangle(square, 1.5f * scale);
+                            g.DrawPath(pen, path);
+                        }
+
+                        break;
+                    }
+
+                case NavIcon.Approvals:
+                    {
+                        // A clipboard with a check mark.
+                        var body = new RectangleF(
+                            bounds.X + 2f * scale,
+                            bounds.Y + 2.5f * scale,
+                            bounds.Width - 4f * scale,
+                            bounds.Height - 3.5f * scale);
+                        using (var path = RoundedRectangle(body, 2.5f * scale))
+                            g.DrawPath(pen, path);
+                        g.DrawLine(pen, cx - 3f * scale, cy + 1f * scale,
+                            cx - 0.5f * scale, cy + 3.5f * scale);
+                        g.DrawLine(pen, cx - 0.5f * scale, cy + 3.5f * scale,
+                            cx + 4f * scale, cy - 2.5f * scale);
+                        break;
+                    }
+
+                case NavIcon.Promotions:
+                    {
+                        // A price tag with its hole.
+                        g.DrawPolygon(pen, [
+                            new PointF(bounds.X + 2f * scale, bounds.Y + 2f * scale),
+                            new PointF(bounds.X + bounds.Width * 0.62f, bounds.Y + 2f * scale),
+                            new PointF(bounds.Right - 1.5f * scale, bounds.Bottom - 3f * scale),
+                            new PointF(bounds.X + 2f * scale, bounds.Bottom - 3f * scale)
+                        ]);
+                        g.DrawEllipse(pen, bounds.X + 4.5f * scale, bounds.Y + 4.5f * scale,
+                            2.5f * scale, 2.5f * scale);
+                        break;
+                    }
+
+                case NavIcon.Insights:
+                    {
+                        // A trend line over an axis.
+                        var baseline = bounds.Bottom - 2f * scale;
+                        g.DrawLine(pen, bounds.X + 1f * scale, bounds.Y + 2f * scale,
+                            bounds.X + 1f * scale, baseline);
+                        g.DrawLine(pen, bounds.X + 1f * scale, baseline,
+                            bounds.Right - 1f * scale, baseline);
+                        g.DrawLines(pen, [
+                            new PointF(bounds.X + 3f * scale, baseline - 3f * scale),
+                            new PointF(bounds.X + 6.5f * scale, baseline - 7f * scale),
+                            new PointF(bounds.X + 10f * scale, baseline - 4.5f * scale),
+                            new PointF(bounds.Right - 2f * scale, bounds.Y + 3f * scale)
                         ]);
                         break;
                     }
@@ -3004,20 +3282,62 @@ public sealed class TenantOwnerManagerForm : Form
     private sealed class StatTile : Control
     {
         private string _value = "-";
+        private bool _selected;
 
         public StatTile(string caption)
         {
             Caption = caption;
+            TabStop = true;
+            Cursor = Cursors.Hand;
+            AccessibleRole = AccessibleRole.PushButton;
+            AccessibleName = $"{caption} metric";
 
             SetStyle(
                 ControlStyles.UserPaint |
                 ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.OptimizedDoubleBuffer |
-                ControlStyles.ResizeRedraw,
+                ControlStyles.ResizeRedraw |
+                ControlStyles.Selectable,
                 true);
         }
 
+        public event EventHandler? SelectedChanged;
+
         public string Caption { get; }
+
+        /// <summary>Whether this card is the active KPI detail source.</summary>
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public bool Selected
+        {
+            get => _selected;
+            set
+            {
+                if (_selected == value)
+                    return;
+
+                _selected = value;
+                Invalidate();
+                SelectedChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        protected override void OnClick(EventArgs e)
+        {
+            Selected = true;
+            base.OnClick(e);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode is Keys.Space or Keys.Enter)
+            {
+                Selected = true;
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+
+            base.OnKeyDown(e);
+        }
 
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public string Value
@@ -3040,8 +3360,11 @@ public sealed class TenantOwnerManagerForm : Form
             var scale = DeviceDpi / 96f;
             var bounds = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             using (var path = RoundedRectangle(bounds, 7f * scale))
-            using (var fill = new SolidBrush(Palette.BackgroundSecondary.Color))
-            using (var pen = new Pen(BrandTints.powderBlue.Color, 1f))
+            using (var fill = new SolidBrush(
+                Selected ? BrandTints.iceBlue.Color : Palette.BackgroundSecondary.Color))
+            using (var pen = new Pen(
+                Selected ? Palette.Primary.Color : BrandTints.powderBlue.Color,
+                Selected ? 2f : 1f))
             {
                 g.FillPath(fill, path);
                 g.DrawPath(pen, path);

@@ -70,7 +70,8 @@ public sealed partial class CustomerServiceForm : Form
     {
         Customers,
         Interactions,
-        Loyalty
+        Loyalty,
+        Retention
     }
 
     private readonly CustomerServiceApiClient _api = new();
@@ -107,6 +108,7 @@ public sealed partial class CustomerServiceForm : Form
     private readonly SidebarNavButton _navCustomers = new("Customers", NavIcon.Customers);
     private readonly SidebarNavButton _navInteractions = new("Interactions", NavIcon.Interactions);
     private readonly SidebarNavButton _navLoyalty = new("Loyalty & rewards", NavIcon.Loyalty);
+    private readonly SidebarNavButton _navRetention = new("Retention follow-ups", NavIcon.Retention);
     private readonly SidebarNavButton _navLogout = new("Log out", NavIcon.LogOut);
 
     private readonly RoundedButton _refresh = MakeSecondaryButton("Refresh");
@@ -318,7 +320,7 @@ public sealed partial class CustomerServiceForm : Form
                 _interactionSearchText = _search.SearchText;
                 BindInteractions();
             }
-            else
+            else if (_activePage == ServicePage.Loyalty)
             {
                 _loyaltySearchText = _search.SearchText;
                 BindLoyaltyCustomers();
@@ -392,7 +394,7 @@ public sealed partial class CustomerServiceForm : Form
         _sidebar.BackColor = SidebarBackColor;
         _sidebar.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left;
 
-        var navItems = new[] { _navCustomers, _navInteractions, _navLoyalty };
+        var navItems = new[] { _navCustomers, _navInteractions, _navLoyalty, _navRetention };
         for (var i = 0; i < navItems.Length; i++)
         {
             var item = navItems[i];
@@ -417,6 +419,11 @@ public sealed partial class CustomerServiceForm : Form
             await RefreshCustomersAsync();
             await LoadSelectedLoyaltyAsync();
         };
+        _navRetention.Click += async (_, _) =>
+        {
+            ShowPage(ServicePage.Retention);
+            await RefreshRetentionAsync();
+        };
         _navLogout.Click += (_, _) => LogOut();
 
         var navDivider = new Panel
@@ -431,7 +438,9 @@ public sealed partial class CustomerServiceForm : Form
         _navLogout.Size = new Size(SidebarWidth, NavItemHeight);
         _navLogout.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
 
-        _sidebar.Controls.AddRange([_navCustomers, _navInteractions, _navLoyalty, navDivider, _navLogout]);
+        _sidebar.Controls.AddRange([
+            _navCustomers, _navInteractions, _navLoyalty, _navRetention, navDivider, _navLogout
+        ]);
 
         _sidebarEdge.Location = new Point(SidebarWidth, 0);
         _sidebarEdge.Size = new Size(1, FormHeight);
@@ -514,8 +523,6 @@ public sealed partial class CustomerServiceForm : Form
         AddGridColumn(_ledgerGrid, nameof(LedgerRow.Type), "Type", 90);
         AddGridColumn(_ledgerGrid, nameof(LedgerRow.Points), "Points", 80);
         AddGridColumn(_ledgerGrid, nameof(LedgerRow.Balance), "Balance", 80, format: "N0");
-        AddGridColumn(_ledgerGrid, nameof(LedgerRow.Source), "Source", 140);
-        AddGridColumn(_ledgerGrid, nameof(LedgerRow.Reference), "Reference", 190, wrap: true);
         AddGridColumn(_ledgerGrid, nameof(LedgerRow.Reason), "Reason", 200, wrap: true);
         AddGridColumn(_ledgerGrid, nameof(LedgerRow.PerformedBy), "Recorded by", 170, wrap: true);
 
@@ -569,6 +576,7 @@ public sealed partial class CustomerServiceForm : Form
         _policy.Click += (_, _) => ShowPolicyDialog();
 
         AddLoyaltyPage();
+        BuildRetentionPage();
     }
 
     private void AddLoyaltyPage()
@@ -637,9 +645,12 @@ public sealed partial class CustomerServiceForm : Form
         _navCustomers.Active = page == ServicePage.Customers;
         _navInteractions.Active = page == ServicePage.Interactions;
         _navLoyalty.Active = page == ServicePage.Loyalty;
+        _navRetention.Active = page == ServicePage.Retention;
         _customersPage.Visible = page == ServicePage.Customers;
         _interactionsPage.Visible = page == ServicePage.Interactions;
         _loyaltyPage.Visible = page == ServicePage.Loyalty;
+        _retentionPage.Visible = page == ServicePage.Retention;
+        _search.Visible = page != ServicePage.Retention;
 
         switch (page)
         {
@@ -654,6 +665,10 @@ public sealed partial class CustomerServiceForm : Form
                 _subtitle.Text = "Inquiries, complaints and feedback from this branch.";
                 _search.PlaceholderText = "Search interactions";
                 _search.SetSearchText(_interactionSearchText);
+                break;
+            case ServicePage.Retention:
+                _title.Text = "Retention follow-ups";
+                _subtitle.Text = "Assigned retention plans for your branch. Record progress and outcomes here.";
                 break;
             default:
                 _title.Text = "Loyalty & rewards";
@@ -682,6 +697,7 @@ public sealed partial class CustomerServiceForm : Form
             BindCustomers();
             BindInteractions();
             BindLoyaltyCustomers();
+            await RefreshRetentionAsync();
 
             if (_activePage == ServicePage.Loyalty)
                 await LoadSelectedLoyaltyAsync();
@@ -958,6 +974,7 @@ public sealed partial class CustomerServiceForm : Form
         _customersHint.Text = text;
         _interactionsHint.Text = text;
         _loyaltyHint.Text = text;
+        _retentionHint.Text = text;
     }
 
     private void SetHintForPage(string text)
@@ -969,6 +986,9 @@ public sealed partial class CustomerServiceForm : Form
                 break;
             case ServicePage.Interactions:
                 _interactionsHint.Text = text;
+                break;
+            case ServicePage.Retention:
+                _retentionHint.Text = text;
                 break;
             default:
                 _loyaltyHint.Text = text;
@@ -1146,8 +1166,6 @@ public sealed partial class CustomerServiceForm : Form
         AddGridColumn(ledger, nameof(LedgerRow.Type), "Type", 80);
         AddGridColumn(ledger, nameof(LedgerRow.Points), "Points", 70);
         AddGridColumn(ledger, nameof(LedgerRow.Balance), "Balance", 70, format: "N0");
-        AddGridColumn(ledger, nameof(LedgerRow.Source), "Source", 120);
-        AddGridColumn(ledger, nameof(LedgerRow.Reference), "Reference", 150, wrap: true);
         ledger.DataSource = loyalty.Transactions
             .Select(transaction => new LedgerRow(
                 transaction.OccurredAtUtc.ToLocalTime(),
@@ -1393,7 +1411,9 @@ public sealed partial class CustomerServiceForm : Form
             "Every manual change is recorded with the reason and your account.",
             "Record adjustment",
             body,
-            230,
+            // The reason frame ends at 242 px (label 22 + frame 110 from y=110); the body has to
+            // be at least that tall or its bottom border is clipped by the dialog.
+            250,
             async () =>
             {
                 try
@@ -1430,7 +1450,8 @@ public sealed partial class CustomerServiceForm : Form
         }
 
         var reward = new SelectBox();
-        var choices = loyalty.Rewards.Select(item => new RewardChoice(item.Id, $"{item.Name} · {item.PointsCost:N0} points")).ToList();
+        var choices = loyalty.Rewards.Select(item => new RewardChoice(item.Id,
+            $"{item.Name} · {item.PointsCost:N0} points · {TenantCurrencyFormatter.Format(item.DiscountAmount)} off")).ToList();
         reward.Items.AddRange(choices.ToArray());
         reward.SelectedIndex = 0;
 
@@ -1450,7 +1471,7 @@ public sealed partial class CustomerServiceForm : Form
 
         using var dialog = new EditorDialog(
             "Redeem reward",
-            "The cost is deducted immediately and the redemption is kept in the ledger.",
+            "The cost is deducted now and an available reward claim is created for the customer's next sale.",
             "Redeem",
             body,
             110,
@@ -1492,9 +1513,10 @@ public sealed partial class CustomerServiceForm : Form
         var rows = new BindingList<RewardRow>(rewards.Select(RewardRow.From).ToList());
         var grid = new DataGridView();
         StyleGrid(grid);
-        AddGridColumn(grid, nameof(RewardRow.Name), "Reward", 220, wrap: true);
-        AddGridColumn(grid, nameof(RewardRow.Cost), "Points cost", 110, format: "N0");
-        AddGridColumn(grid, nameof(RewardRow.State), "State", 100);
+        AddGridColumn(grid, nameof(RewardRow.Name), "Reward", 200, wrap: true);
+        AddGridColumn(grid, nameof(RewardRow.Cost), "Points cost", 100, format: "N0");
+        AddGridColumn(grid, nameof(RewardRow.Discount), "Discount", 100);
+        AddGridColumn(grid, nameof(RewardRow.State), "State", 90);
         AddGridColumn(grid, nameof(RewardRow.Description), "Description", 260, wrap: true);
         grid.Dock = DockStyle.Fill;
         grid.DataSource = rows;
@@ -1526,7 +1548,7 @@ public sealed partial class CustomerServiceForm : Form
             ForeColor = Palette.TextSecondary.Color,
             BackColor = Color.Transparent,
             TextAlign = ContentAlignment.MiddleLeft,
-            Text = "Only active rewards can be redeemed. Points values are set by your company."
+            Text = "Only active rewards can be redeemed. Points and discount values are set by your company."
         };
 
         body.Controls.Add(grid);
@@ -1580,6 +1602,14 @@ public sealed partial class CustomerServiceForm : Form
             ThousandsSeparator = true,
             Value = existing?.PointsCost ?? 100
         };
+        var discount = new NumericUpDown
+        {
+            Minimum = 0.01m,
+            Maximum = 1_000_000,
+            DecimalPlaces = 2,
+            ThousandsSeparator = true,
+            Value = existing is null || existing.DiscountAmount <= 0 ? 50 : existing.DiscountAmount
+        };
         var description = new TextBox { MaxLength = 500, Text = existing?.Description ?? string.Empty };
         var active = new CheckBox
         {
@@ -1594,6 +1624,7 @@ public sealed partial class CustomerServiceForm : Form
         var body = new Panel { BackColor = Palette.BackgroundSecondary.Color };
         AddFieldAt(body, "Reward name", name, 0, 0, 500);
         AddFieldAt(body, "Points cost", cost, 0, FieldRowHeight, 180);
+        AddFieldAt(body, "Discount value", discount, 200, FieldRowHeight, 180);
         AddFieldAt(body, "Description", description, 0, FieldRowHeight * 2, 500);
         active.Location = new Point(0, FieldRowHeight * 3 + 6);
 
@@ -1602,7 +1633,7 @@ public sealed partial class CustomerServiceForm : Form
 
         using var dialog = new EditorDialog(
             existing is null ? "New reward" : "Edit reward",
-            "Set how many points the reward costs.",
+            "Set the points cost and the discount a claim takes off a sale.",
             existing is null ? "Create reward" : "Save reward",
             body,
             FieldRowHeight * 3 + 40,
@@ -1614,6 +1645,7 @@ public sealed partial class CustomerServiceForm : Form
                         name.Text,
                         description.Text,
                         (int)cost.Value,
+                        discount.Value,
                         active.Checked);
                     if (existing is null)
                         await _api.CreateRewardAsync(request);
@@ -1688,6 +1720,7 @@ public sealed partial class CustomerServiceForm : Form
                    "rounded down from the completed sale total and a sale can only ever earn once."
         });
         enabled.Location = new Point(0, 50);
+        body.Controls.Add(enabled);
         AddFieldAt(body, "Points per currency unit", rate, 0, 84, 220);
         AddFieldAt(body, "Minimum sale amount", minimum, 240, 84, 220);
         body.Controls.Add(new Label
@@ -1961,7 +1994,18 @@ public sealed partial class CustomerServiceForm : Form
         grid.MultiSelect = false;
         grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+
+        // Every column is declared by the caller with a readable header. Without this the grid
+        // also invents a column for the record's Source field and titles headers with property
+        // names, which is where the stray "Source" column came from.
+        grid.AutoGenerateColumns = false;
+
+        // Text is never squeezed to fit: a table wider than the page gets a horizontal bar, and
+        // rows grow so a wrapped cell shows all of its lines instead of clipping them.
+        grid.ScrollBars = ScrollBars.Both;
+        grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
         grid.RowTemplate.Height = 40;
+        grid.RowTemplate.MinimumHeight = 40;
     }
 
     private static void AddGridColumn(DataGridView grid, string property, string header, int fillWeight,
@@ -2342,11 +2386,13 @@ public sealed partial class CustomerServiceForm : Form
 
     // ---- Row models ----
 
-    private sealed record RewardRow(string Name, int Cost, string State, string Description, LoyaltyRewardDto Source)
+    private sealed record RewardRow(string Name, int Cost, string Discount, string State,
+        string Description, LoyaltyRewardDto Source)
     {
         public static RewardRow From(LoyaltyRewardDto reward) => new(
             reward.Name,
             reward.PointsCost,
+            TenantCurrencyFormatter.Format(reward.DiscountAmount),
             reward.IsActive ? "Active" : "Inactive",
             reward.Description ?? "—",
             reward);

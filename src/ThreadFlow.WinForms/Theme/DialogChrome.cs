@@ -170,8 +170,8 @@ internal static class DialogChrome
         return Math.Max(22, measured.Height + 2);
     }
 
-    internal static int MeasureButtonWidth(string text) =>
-        Math.Max(96, TextRenderer.MeasureText(text, ButtonFont).Width + 40);
+    internal static int MeasureButtonWidth(string text, int padding = 40) =>
+        Math.Max(96, TextRenderer.MeasureText(text, ButtonFont).Width + padding);
 
     internal static GraphicsPath RoundedRect(Rectangle bounds, int radius)
     {

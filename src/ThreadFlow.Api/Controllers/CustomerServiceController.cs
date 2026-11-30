@@ -153,6 +153,13 @@ public sealed class CustomerServiceController(
         {
             return BadRequest(new { error = exception.Message });
         }
+        catch (DbUpdateException)
+        {
+            return Conflict(new
+            {
+                error = "The points balance changed while this adjustment was being saved. Reload the customer and try again."
+            });
+        }
     }
 
     [HttpPost("loyalty/{customerId:guid}/redeem")]
@@ -172,6 +179,13 @@ public sealed class CustomerServiceController(
         catch (ArgumentException exception)
         {
             return BadRequest(new { error = exception.Message });
+        }
+        catch (DbUpdateException)
+        {
+            return Conflict(new
+            {
+                error = "The points balance changed while this redemption was being saved. Reload the customer and try again."
+            });
         }
     }
 

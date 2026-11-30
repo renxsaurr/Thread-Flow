@@ -126,7 +126,18 @@ builder.Services.AddScoped<UpdateCustomerInteractionStatus>();
 builder.Services.AddScoped<CustomerProfiles>();
 builder.Services.AddScoped<LoyaltyService>();
 builder.Services.AddScoped<CreateSale>();
+builder.Services.AddScoped<PromotionPricingService>();
 builder.Services.AddScoped<GetSalesOperationalReport>();
+builder.Services.AddScoped<BranchManagerAssignmentService>();
+builder.Services.AddScoped<OperationalRequestService>();
+builder.Services.AddScoped<SaleApprovalService>();
+builder.Services.AddScoped<GetBranchPerformance>();
+builder.Services.AddScoped<CompanyPerformanceService>();
+builder.Services.AddScoped<CompanyApprovalSummaryService>();
+builder.Services.AddScoped<CompanyOverviewService>();
+builder.Services.AddScoped<CrmInsightsService>();
+builder.Services.AddScoped<PromotionService>();
+builder.Services.AddScoped<RetentionActionService>();
 builder.Services.AddScoped<GetSalesCatalog>();
 builder.Services.AddScoped<ITenantDatabaseProvisioner, TenantDatabaseProvisioner>();
 
@@ -140,7 +151,10 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 }
 
-app.UseHttpsRedirection();
+// The http-only launch profile has no HTTPS port, so redirecting there only logs a warning.
+// The https profile supplies ASPNETCORE_HTTPS_PORT, so real HTTPS requests are still redirected.
+if (!string.IsNullOrWhiteSpace(builder.Configuration["https_port"]))
+    app.UseHttpsRedirection();
 
 app.UseAuthentication();
 app.UseMiddleware<TenantResolutionMiddleware>();

@@ -123,6 +123,7 @@ namespace ThreadFlow.WinForms
         private readonly RoundedButton _physicalCount = MakeSecondaryButton("Physical count");
         private readonly RoundedButton _returnToSupplier = MakeSecondaryButton("Return to supplier");
         private readonly RoundedButton _transferBranch = MakeSecondaryButton("Transfer branch");
+        private readonly RoundedButton _submitOrder = MakeSecondaryButton("Submit for approval");
 
         private readonly SidebarNavButton _navProducts = new("Products", NavIcon.Products);
         private readonly SidebarNavButton _navSuppliers = new("Suppliers", NavIcon.Suppliers);
@@ -209,6 +210,7 @@ namespace ThreadFlow.WinForms
         private string _materialRequestsHintText = string.Empty;
 
         private InventoryPage _activePage = InventoryPage.Products;
+        private long _lastOrderRefreshTick;
         // Staff are assigned to their own branch, so it is shown (not picked) in the page header.
         private InventoryBranchChoice? _selectedBranch;
 
@@ -287,6 +289,19 @@ namespace ThreadFlow.WinForms
                 }
 
                 await RefreshAllAsync();
+            };
+
+            // A Branch Manager may decide an order in another session. Coming back to this window
+            // reloads the orders that are showing so Place order reflects the new status.
+            Activated += async (_, _) =>
+            {
+                if (Environment.TickCount64 - _lastOrderRefreshTick < 5_000)
+                    return;
+                _lastOrderRefreshTick = Environment.TickCount64;
+                if (_activePage == InventoryPage.Orders)
+                    await RefreshOrdersAsync();
+                else if (_activePage == InventoryPage.MaterialOrders)
+                    await RefreshMaterialOrdersAsync();
             };
         }
 
@@ -495,8 +510,9 @@ namespace ThreadFlow.WinForms
             var card = MakeGridCard(_ordersGrid);
             var footer = MakeFooter(
                 _ordersHint,
-                _newOrder, _receiveOrder, _placeOrder, _editOrder, _cancelOrder);
+                _newOrder, _receiveOrder, _placeOrder, _submitOrder, _editOrder, _cancelOrder);
 
+            _submitOrder.Size = new Size(170, ButtonHeight);
             _newOrder.Size = new Size(120, ButtonHeight);
             _receiveOrder.Size = new Size(130, ButtonHeight);
             _placeOrder.Size = new Size(112, ButtonHeight);
@@ -506,6 +522,7 @@ namespace ThreadFlow.WinForms
             _newOrder.Click += async (_, _) => await ShowOrderDialogAsync(null);
             _editOrder.Click += async (_, _) => await ShowOrderDialogAsync(CurrentOrder());
             _placeOrder.Click += async (_, _) => await PlaceOrderAsync();
+            _submitOrder.Click += async (_, _) => await SubmitOrderForApprovalAsync();
             _receiveOrder.Click += async (_, _) => await ReceiveOrderAsync();
             _cancelOrder.Click += async (_, _) => await CancelOrderAsync();
 
@@ -539,6 +556,8 @@ namespace ThreadFlow.WinForms
         private void BuildStockHistoryPage()
         {
             var card = MakeGridCard(_movementsGrid);
+            // Stock adjustments and branch transfers keep their direct Stock Control actions; the
+            // Branch Manager approval path applies only to supplier orders.
             var footer = MakeFooter(_movementsHint);
 
             AddPage(_movementsPage, card, footer);
@@ -956,7 +975,7 @@ namespace ThreadFlow.WinForms
             _navProducts.Click += (_, _) => ShowPage(InventoryPage.Products);
             _navSuppliers.Click += (_, _) => ShowPage(InventoryPage.Suppliers);
             _navReceipts.Click += (_, _) => ShowPage(InventoryPage.Receipts);
-            _navOrders.Click += (_, _) => ShowPage(InventoryPage.Orders);
+            _navOrders.Click += async (_, _) => { ShowPage(InventoryPage.Orders); await RefreshOrdersAsync(); };
             _navStockControl.Click += (_, _) => ShowPage(InventoryPage.StockControl);
             _navStockHistory.Click += (_, _) => ShowPage(InventoryPage.StockHistory);
             _navMaterials.Click += async (_, _) => { ShowPage(InventoryPage.Materials); await RefreshMaterialsAsync(); };
@@ -1414,7 +1433,7 @@ namespace ThreadFlow.WinForms
 
             AddGridColumn(_ordersGrid, nameof(OrderRow.Number), "Order", fit, 110, 90);
             AddGridColumn(_ordersGrid, nameof(OrderRow.Supplier), "Supplier", fill, 140, 110, wrap: true);
-            AddGridColumn(_ordersGrid, StatusColumn, "Status", fit, 110, 100);
+            AddGridColumn(_ordersGrid, StatusColumn, "Status", fit, 130, 110);
             AddGridColumn(_ordersGrid, nameof(OrderRow.Created), "Created", fill, 90, 95, wrap: true, format: "g");
             AddGridColumn(_ordersGrid, nameof(OrderRow.Expected), "Expected", fill, 90, 95, wrap: true, format: "g");
             AddGridColumn(_ordersGrid, nameof(OrderRow.UnitsOrdered), "Units ordered", fit, 100, 100, format: "N0", alignRight: true);
@@ -1541,10 +1560,11 @@ namespace ThreadFlow.WinForms
         /// </summary>
         private static (Color Back, Color Text) StatusPillColors(string status) => status switch
         {
-            "Active" or "Received" => (ActivePillBack, ActivePillText),
+            "Active" or "Received" or "Approved" => (ActivePillBack, ActivePillText),
             "Ordered" => (OrderedPillBack, OrderedPillText),
+            "PendingApproval" => (PartialPillBack, PartialPillText),
             "PartiallyReceived" or "Partially received" => (PartialPillBack, PartialPillText),
-            "Cancelled" or "Canceled" => (CancelledPillBack, CancelledPillText),
+            "Rejected" or "Cancelled" or "Canceled" => (CancelledPillBack, CancelledPillText),
             _ => (InactivePillBack, InactivePillText)
         };
 
@@ -1903,10 +1923,10 @@ namespace ThreadFlow.WinForms
                 : searching
                     ? rows.Count == 0
                         ? $"No purchase orders match \"{query}\"."
-                        : $"Showing {rows.Count} matching purchase order(s). Double-click a draft to edit it."
+                        : $"Showing {rows.Count} matching purchase order(s). Select one to submit, place or receive it."
                     : rows.Count == 0
                         ? "No purchase orders yet. Choose New draft to create one."
-                        : $"{rows.Count} purchase order(s). Double-click a draft to edit it.";
+                        : $"{rows.Count} purchase order(s). Drafts need Branch Manager approval before they can be placed.";
             RefreshHints();
             UpdateOrderActions();
         }
@@ -2085,14 +2105,17 @@ namespace ThreadFlow.WinForms
         private void UpdateOrderActions()
         {
             var order = CurrentOrder();
-            var isDraft = order?.Status == "Draft";
+            var editable = order?.Status is "Draft" or "Rejected" or "PendingApproval" or "Approved";
+            var submittable = order?.Status is "Draft" or "Rejected";
+            var approved = order?.Status == "Approved";
             var isReceivable = order is not null && order.Status is "Ordered" or "PartiallyReceived";
 
             _newOrder.Enabled = _selectedBranch is not null;
-            _editOrder.Enabled = isDraft;
-            _placeOrder.Enabled = isDraft;
+            _editOrder.Enabled = editable;
+            _submitOrder.Enabled = submittable;
+            _placeOrder.Enabled = approved;
             _receiveOrder.Enabled = isReceivable;
-            _cancelOrder.Enabled = isDraft || isReceivable;
+            _cancelOrder.Enabled = order is not null && order.Status is not ("Received" or "Cancelled");
         }
 
         private void UpdateStockActions()
@@ -2854,9 +2877,9 @@ namespace ThreadFlow.WinForms
                 return;
             }
 
-            if (existing is not null && existing.Status != "Draft")
+            if (existing is not null && existing.Status is not ("Draft" or "Rejected" or "PendingApproval" or "Approved"))
             {
-                MessageBox.Show(this, "Only draft purchase orders can be edited.",
+                MessageBox.Show(this, "Only drafts, rejected, pending or approved purchase orders can be edited.",
                     "Purchase orders", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -3153,7 +3176,9 @@ namespace ThreadFlow.WinForms
                     await RefreshOrdersAsync();
                     _ordersHintText = existing is null
                         ? $"Saved draft {saved.Number}."
-                        : $"Updated draft {saved.Number}.";
+                        : existing.Status is "PendingApproval" or "Approved"
+                            ? $"Updated {saved.Number}. Its previous approval was invalidated; submit it for approval again."
+                            : $"Updated draft {saved.Number}.";
                     RefreshHints();
                     return null;
                 }
@@ -3188,6 +3213,50 @@ namespace ThreadFlow.WinForms
 
                     BindLines();
                 });
+            dialog.ShowDialog(this);
+        }
+
+        private async Task SubmitOrderForApprovalAsync()
+        {
+            if (CurrentOrder() is not { } order)
+                return;
+
+            // The note box is taller than the default field, so the frame is sized from it: a frame
+            // shorter than the box would let the box paint over the rounded top and bottom edges.
+            const int noteFrameHeight = 108;
+            var note = new TextBox
+            {
+                MaxLength = 500,
+                Multiline = true,
+                Height = 88,
+                ScrollBars = ScrollBars.Vertical
+            };
+            var form = MakeFormGrid(1);
+            form.RowStyles[0] = new RowStyle(SizeType.Absolute, 22 + noteFrameHeight + 4);
+            AddField(form, MakeField("Note for the Branch Manager", note, required: true, frameHeight: noteFrameHeight), 0, 0, span: 2);
+
+            async Task<string?> SaveAsync()
+            {
+                if (note.Text.Trim().Length < 3)
+                    return "Enter a note of at least 3 characters so the manager can review the request.";
+                try
+                {
+                    await _api.SubmitPurchaseOrderForApprovalAsync(order.Id, note.Text.Trim());
+                    await RefreshOrdersAsync();
+                    _ordersHintText = $"{order.Number} is waiting for Branch Manager approval.";
+                    RefreshHints();
+                    return null;
+                }
+                catch (Exception exception)
+                {
+                    return DescribeError(exception);
+                }
+            }
+
+            using var dialog = new EditorDialog("Submit purchase order", order.Number,
+                $"{order.SupplierName} · {TenantCurrencyFormatter.Format(order.Lines.Sum(line => line.QuantityOrdered * line.UnitCost))}. " +
+                "Not placed until the Branch Manager approves.",
+                "Submit for approval", form, 22 + noteFrameHeight + 12, SaveAsync);
             dialog.ShowDialog(this);
         }
 
@@ -3731,7 +3800,7 @@ namespace ThreadFlow.WinForms
         }
 
         /// <summary>A caption above a rounded input, the same pattern for every field in every dialog.</summary>
-        private static Panel MakeField(string label, Control input, bool required = false)
+        private static Panel MakeField(string label, Control input, bool required = false, int frameHeight = 38)
         {
             var panel = new Panel { BackColor = Palette.BackgroundSecondary.Color };
             var caption = new Label
@@ -3745,7 +3814,7 @@ namespace ThreadFlow.WinForms
                 Height = 22,
                 TextAlign = ContentAlignment.MiddleLeft
             };
-            var frame = new FieldFrame(input) { Dock = DockStyle.Top, Height = 38 };
+            var frame = new FieldFrame(input) { Dock = DockStyle.Top, Height = frameHeight };
 
             // Docking runs from the last control added: the caption takes the top, the input sits below.
             panel.Controls.Add(frame);
@@ -6701,6 +6770,10 @@ namespace ThreadFlow.WinForms.ApiClient
                 ? Http.PutAsJsonAsync($"api/inventory/purchase-orders/{orderId}", request, cancellationToken)
                 : Http.PostAsJsonAsync("api/inventory/purchase-orders", request, cancellationToken), cancellationToken);
 
+        public Task SubmitPurchaseOrderForApprovalAsync(Guid id, string note, CancellationToken cancellationToken = default) =>
+            SendNoContentAsync(() => Http.PostAsJsonAsync(
+                $"api/inventory/purchase-orders/{id}/submit-approval",
+                new SubmitOrderApprovalRequest(note), cancellationToken), cancellationToken);
         public Task PlacePurchaseOrderAsync(Guid id, CancellationToken cancellationToken = default) =>
             SendNoContentAsync(() => Http.PostAsync($"api/inventory/purchase-orders/{id}/place", null, cancellationToken), cancellationToken);
         public Task CancelPurchaseOrderAsync(Guid id, CancellationToken cancellationToken = default) =>
@@ -6812,6 +6885,7 @@ namespace ThreadFlow.WinForms.ApiClient
 
     public sealed record InventoryPurchaseOrderLineDto(Guid Id, Guid ProductId, string Sku, string ProductName, int QuantityOrdered, int QuantityReceived, decimal UnitCost);
     public sealed record InventoryPurchaseOrderDto(Guid Id, string Number, Guid BranchId, Guid SupplierId, string SupplierName, string Status, DateTime CreatedAtUtc, DateTime? ExpectedAtUtc, DateTime? OrderedAtUtc, string Notes, IReadOnlyList<InventoryPurchaseOrderLineDto> Lines);
+    public sealed record SubmitOrderApprovalRequest(string? Note);
     public sealed record SavePurchaseOrderLineRequest(Guid ProductId, int Quantity);
     public sealed record SavePurchaseOrderRequest(Guid BranchId, Guid SupplierId, DateTime? ExpectedAtUtc, string? Notes, List<SavePurchaseOrderLineRequest> Lines);
     public sealed record ReceivePurchaseOrderLineRequest(Guid PurchaseOrderLineId, int Quantity);

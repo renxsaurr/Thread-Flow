@@ -8,6 +8,8 @@ public static class ApiSession
 
     public static void Start(LoginResponseDto login) => Current = login;
 
+    public static void SignOut() => Current = null;
+
     public static bool HasRole(string role) =>
         Current?.User.Roles.Contains(role, StringComparer.OrdinalIgnoreCase) == true;
 

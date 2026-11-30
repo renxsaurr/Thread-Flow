@@ -206,6 +206,7 @@ internal sealed record LoyaltyRewardDto(
     string Name,
     string? Description,
     int PointsCost,
+    decimal DiscountAmount,
     bool IsActive,
     DateTime UpdatedAtUtc);
 
@@ -227,7 +228,12 @@ internal sealed record LoyaltySummaryDto(
 internal sealed record AwardFromSalesDto(int AwardedPoints, int SalesCount, int Balance);
 internal sealed record AdjustPointsRequest(int Points, string Reason);
 internal sealed record RedeemRewardRequest(Guid RewardId);
-internal sealed record SaveLoyaltyRewardRequest(string Name, string? Description, int PointsCost, bool IsActive);
+internal sealed record SaveLoyaltyRewardRequest(
+    string Name,
+    string? Description,
+    int PointsCost,
+    decimal DiscountAmount,
+    bool IsActive);
 internal sealed record SaveLoyaltyPolicyRequest(
     bool EarningEnabled,
     decimal PointsPerCurrencyUnit,

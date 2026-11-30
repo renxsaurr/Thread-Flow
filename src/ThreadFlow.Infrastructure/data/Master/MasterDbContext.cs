@@ -16,6 +16,7 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options)
     public DbSet<TenantSubscription> TenantSubscriptions => Set<TenantSubscription>();
     public DbSet<TenantCompanySettings> TenantCompanySettings => Set<TenantCompanySettings>();
     public DbSet<PlatformAuditEntry> PlatformAuditEntries => Set<PlatformAuditEntry>();
+    public DbSet<BranchManagerAssignment> BranchManagerAssignments => Set<BranchManagerAssignment>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -174,6 +175,28 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options)
             entity.HasOne<TenantRecord>()
                 .WithMany()
                 .HasForeignKey(entry => entry.TenantId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<BranchManagerAssignment>(entity =>
+        {
+            entity.ToTable("BranchManagerAssignments");
+            entity.HasKey(assignment => assignment.Id);
+            entity.Property(assignment => assignment.EndReason).HasMaxLength(500);
+            entity.HasIndex(assignment => new { assignment.TenantId, assignment.BranchId })
+                .IsUnique()
+                .HasFilter("[EndedAtUtc] IS NULL");
+            entity.HasIndex(assignment => new { assignment.TenantId, assignment.ManagerUserId })
+                .IsUnique()
+                .HasFilter("[EndedAtUtc] IS NULL");
+            entity.HasIndex(assignment => new { assignment.TenantId, assignment.EndedAtUtc });
+            entity.HasOne<TenantRecord>()
+                .WithMany()
+                .HasForeignKey(assignment => assignment.TenantId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<PlatformUser>()
+                .WithMany()
+                .HasForeignKey(assignment => assignment.ManagerUserId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 

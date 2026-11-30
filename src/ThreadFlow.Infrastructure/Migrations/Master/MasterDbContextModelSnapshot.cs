@@ -227,9 +227,6 @@ namespace ThreadFlow.Infrastructure.Migrations.Master
                     b.Property<Guid?>("ActorUserId")
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<Guid?>("TenantId")
-                        .HasColumnType("uniqueidentifier");
-
                     b.Property<string>("EntityId")
                         .IsRequired()
                         .HasMaxLength(128)
@@ -247,6 +244,9 @@ namespace ThreadFlow.Infrastructure.Migrations.Master
                         .IsRequired()
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
+
+                    b.Property<Guid?>("TenantId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.HasKey("Id");
 
@@ -350,6 +350,94 @@ namespace ThreadFlow.Infrastructure.Migrations.Master
                     b.ToTable("TenantSubscriptions", (string)null);
                 });
 
+            modelBuilder.Entity("ThreadFlow.Domain.Modules.TenantAdministration.Tenant", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("CloudDatabaseName")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("CompanySize")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("DatabaseGroupId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("LocalDatabaseName")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("nvarchar(160)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("DatabaseGroupId");
+
+                    b.ToTable("Tenants", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = new Guid("10000000-0000-0000-0000-000000000001"),
+                            CloudDatabaseName = "db78629",
+                            Code = "TENANT-A",
+                            CompanySize = "Micro",
+                            CreatedAtUtc = new DateTime(2026, 11, 8, 0, 0, 0, 0, DateTimeKind.Utc),
+                            DatabaseGroupId = new Guid("20000000-0000-0000-0000-000000000001"),
+                            IsActive = true,
+                            LocalDatabaseName = "ThreadFlow_TenantA",
+                            Name = "Tenant A - Micro Company"
+                        },
+                        new
+                        {
+                            Id = new Guid("10000000-0000-0000-0000-000000000002"),
+                            CloudDatabaseName = "db78631",
+                            Code = "TENANT-B",
+                            CompanySize = "Small",
+                            CreatedAtUtc = new DateTime(2026, 11, 8, 0, 0, 0, 0, DateTimeKind.Utc),
+                            DatabaseGroupId = new Guid("20000000-0000-0000-0000-000000000002"),
+                            IsActive = true,
+                            LocalDatabaseName = "ThreadFlow_TenantB",
+                            Name = "Tenant B - Small Company"
+                        },
+                        new
+                        {
+                            Id = new Guid("10000000-0000-0000-0000-000000000003"),
+                            CloudDatabaseName = "db78630",
+                            Code = "TENANT-C",
+                            CompanySize = "Medium",
+                            CreatedAtUtc = new DateTime(2026, 11, 8, 0, 0, 0, 0, DateTimeKind.Utc),
+                            DatabaseGroupId = new Guid("20000000-0000-0000-0000-000000000003"),
+                            IsActive = true,
+                            LocalDatabaseName = "ThreadFlow_TenantC",
+                            Name = "Tenant C - Medium Enterprise Company"
+                        });
+                });
+
             modelBuilder.Entity("ThreadFlow.Domain.Modules.TenantAdministration.TenantDatabaseGroup", b =>
                 {
                     b.Property<Guid>("Id")
@@ -413,92 +501,52 @@ namespace ThreadFlow.Infrastructure.Migrations.Master
                         });
                 });
 
-            modelBuilder.Entity("ThreadFlow.Domain.Modules.TenantAdministration.Tenant", b =>
+            modelBuilder.Entity("ThreadFlow.Infrastructure.data.Master.BranchManagerAssignment", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<string>("CloudDatabaseName")
-                        .IsRequired()
-                        .HasMaxLength(128)
-                        .HasColumnType("nvarchar(128)");
-
-                    b.Property<string>("Code")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("nvarchar(32)");
-
-                    b.Property<string>("CompanySize")
-                        .IsRequired()
-                        .HasMaxLength(24)
-                        .HasColumnType("nvarchar(24)");
-
-                    b.Property<Guid>("DatabaseGroupId")
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<DateTime>("CreatedAtUtc")
+                    b.Property<DateTime>("AssignedAtUtc")
                         .HasColumnType("datetime2");
 
-                    b.Property<bool>("IsActive")
-                        .HasColumnType("bit");
+                    b.Property<Guid?>("AssignedByUserId")
+                        .HasColumnType("uniqueidentifier");
 
-                    b.Property<string>("LocalDatabaseName")
-                        .IsRequired()
-                        .HasMaxLength(128)
-                        .HasColumnType("nvarchar(128)");
+                    b.Property<Guid>("BranchId")
+                        .HasColumnType("uniqueidentifier");
 
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasMaxLength(160)
-                        .HasColumnType("nvarchar(160)");
+                    b.Property<string>("EndReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTime?>("EndedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("EndedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ManagerUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Code")
-                        .IsUnique();
+                    b.HasIndex("ManagerUserId");
 
-                    b.HasIndex("DatabaseGroupId");
+                    b.HasIndex("TenantId", "BranchId")
+                        .IsUnique()
+                        .HasFilter("[EndedAtUtc] IS NULL");
 
-                    b.ToTable("Tenants", (string)null);
+                    b.HasIndex("TenantId", "EndedAtUtc");
 
-                    b.HasData(
-                        new
-                        {
-                            Id = new Guid("10000000-0000-0000-0000-000000000001"),
-                            CloudDatabaseName = "db78629",
-                            Code = "TENANT-A",
-                            CompanySize = "Micro",
-                            CreatedAtUtc = new DateTime(2026, 11, 8, 0, 0, 0, 0, DateTimeKind.Utc),
-                            DatabaseGroupId = new Guid("20000000-0000-0000-0000-000000000001"),
-                            IsActive = true,
-                            LocalDatabaseName = "ThreadFlow_TenantA",
-                            Name = "Tenant A - Micro Company"
-                        },
-                        new
-                        {
-                            Id = new Guid("10000000-0000-0000-0000-000000000002"),
-                            CloudDatabaseName = "db78631",
-                            Code = "TENANT-B",
-                            CompanySize = "Small",
-                            CreatedAtUtc = new DateTime(2026, 11, 8, 0, 0, 0, 0, DateTimeKind.Utc),
-                            DatabaseGroupId = new Guid("20000000-0000-0000-0000-000000000002"),
-                            IsActive = true,
-                            LocalDatabaseName = "ThreadFlow_TenantB",
-                            Name = "Tenant B - Small Company"
-                        },
-                        new
-                        {
-                            Id = new Guid("10000000-0000-0000-0000-000000000003"),
-                            CloudDatabaseName = "db78630",
-                            Code = "TENANT-C",
-                            CompanySize = "Medium",
-                            CreatedAtUtc = new DateTime(2026, 11, 8, 0, 0, 0, 0, DateTimeKind.Utc),
-                            DatabaseGroupId = new Guid("20000000-0000-0000-0000-000000000003"),
-                            IsActive = true,
-                            LocalDatabaseName = "ThreadFlow_TenantC",
-                            Name = "Tenant C - Medium Enterprise Company"
-                        });
+                    b.HasIndex("TenantId", "ManagerUserId")
+                        .IsUnique()
+                        .HasFilter("[EndedAtUtc] IS NULL");
+
+                    b.ToTable("BranchManagerAssignments", (string)null);
                 });
 
             modelBuilder.Entity("ThreadFlow.Infrastructure.data.Master.PlatformUser", b =>
@@ -677,6 +725,21 @@ namespace ThreadFlow.Infrastructure.Migrations.Master
                     b.HasOne("ThreadFlow.Domain.Modules.TenantAdministration.TenantDatabaseGroup", null)
                         .WithMany()
                         .HasForeignKey("DatabaseGroupId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("ThreadFlow.Infrastructure.data.Master.BranchManagerAssignment", b =>
+                {
+                    b.HasOne("ThreadFlow.Infrastructure.data.Master.PlatformUser", null)
+                        .WithMany()
+                        .HasForeignKey("ManagerUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("ThreadFlow.Domain.Modules.TenantAdministration.Tenant", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

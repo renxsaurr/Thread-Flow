@@ -2,6 +2,10 @@ using System.ComponentModel;
 using ThreadFlow.WinForms.ApiClient;
 using ThreadFlow.WinForms.Theme.Colors;
 
+// The stock message box is a square Win32 window; every other page confirms in the shared card.
+using ConfirmDialog = ThreadFlow.WinForms.Theme.ConfirmDialog;
+using MessageBox = ThreadFlow.WinForms.Theme.AppMessageBox;
+
 namespace ThreadFlow.WinForms;
 
 public sealed partial class InventoryPurchasingForm
@@ -19,6 +23,7 @@ public sealed partial class InventoryPurchasingForm
     private readonly RoundedButton _cancelMaterialRequest = MakeSecondaryButton("Cancel request");
     private readonly RoundedButton _newMaterialOrder = MakePrimaryButton("New draft");
     private readonly RoundedButton _editMaterialOrder = MakeSecondaryButton("Edit draft");
+    private readonly RoundedButton _submitMaterialOrder = MakeSecondaryButton("Submit for approval");
     private readonly RoundedButton _placeMaterialOrder = MakeSecondaryButton("Place order");
     private readonly RoundedButton _receiveMaterialOrder = MakeSecondaryButton("Receive materials");
     private readonly RoundedButton _cancelMaterialOrder = MakeSecondaryButton("Cancel order");
@@ -46,7 +51,7 @@ public sealed partial class InventoryPurchasingForm
 
         AddGridColumn(_materialOrdersGrid, nameof(MaterialOrderRow.Number), "Order", fit, 120, 100);
         AddGridColumn(_materialOrdersGrid, nameof(MaterialOrderRow.Supplier), "Supplier", fill, 150, 120, wrap: true);
-        AddGridColumn(_materialOrdersGrid, StatusColumn, "Status", fit, 120, 100);
+        AddGridColumn(_materialOrdersGrid, StatusColumn, "Status", fit, 150, 120);
         AddGridColumn(_materialOrdersGrid, nameof(MaterialOrderRow.Created), "Created", fill, 100, 100, format: "g");
         AddGridColumn(_materialOrdersGrid, nameof(MaterialOrderRow.Expected), "Expected", fill, 100, 100, format: "g");
         AddGridColumn(_materialOrdersGrid, nameof(MaterialOrderRow.Ordered), "Quantity ordered", fit, 130, 115, format: "N3", alignRight: true);
@@ -90,8 +95,9 @@ public sealed partial class InventoryPurchasingForm
         AddPage(_materialRequestsPage, MakeGridCard(_materialRequestsGrid), requestsFooter);
 
         var ordersFooter = MakeFooter(_materialOrdersHint, _newMaterialOrder, _receiveMaterialOrder,
-            _placeMaterialOrder, _editMaterialOrder, _cancelMaterialOrder);
+            _placeMaterialOrder, _submitMaterialOrder, _editMaterialOrder, _cancelMaterialOrder);
         _newMaterialOrder.Size = new Size(120, ButtonHeight);
+        _submitMaterialOrder.Size = new Size(170, ButtonHeight);
         _receiveMaterialOrder.Size = new Size(150, ButtonHeight);
         _placeMaterialOrder.Size = new Size(112, ButtonHeight);
         _editMaterialOrder.Size = new Size(100, ButtonHeight);
@@ -99,6 +105,7 @@ public sealed partial class InventoryPurchasingForm
         _newMaterialOrder.Click += async (_, _) => await ShowMaterialOrderDialogAsync(null);
         _editMaterialOrder.Click += async (_, _) => await ShowMaterialOrderDialogAsync(CurrentMaterialOrder());
         _placeMaterialOrder.Click += async (_, _) => await PlaceMaterialOrderAsync();
+        _submitMaterialOrder.Click += async (_, _) => await SubmitMaterialOrderForApprovalAsync();
         _receiveMaterialOrder.Click += async (_, _) => await ReceiveMaterialOrderAsync();
         _cancelMaterialOrder.Click += async (_, _) => await CancelMaterialOrderAsync();
         AddPage(_materialOrdersPage, MakeGridCard(_materialOrdersGrid), ordersFooter);
@@ -174,7 +181,7 @@ public sealed partial class InventoryPurchasingForm
         UpdateMaterialOrderActions();
         _materialOrdersHintText = _selectedBranch is null ? "No available branch was found for this account."
             : rows.Count == 0 ? "No material purchase orders yet. Choose New draft to create one."
-            : $"Showing {rows.Count} material order(s) for {_selectedBranch.Name}. Double-click a draft to edit.";
+            : $"Showing {rows.Count} material order(s) for {_selectedBranch.Name}. Drafts need Branch Manager approval before they can be placed.";
         RefreshHints();
     }
 
@@ -215,8 +222,9 @@ public sealed partial class InventoryPurchasingForm
     private void UpdateMaterialOrderActions()
     {
         var order = CurrentMaterialOrder();
-        _editMaterialOrder.Enabled = order?.Status == "Draft";
-        _placeMaterialOrder.Enabled = order?.Status == "Draft";
+        _editMaterialOrder.Enabled = order?.Status is "Draft" or "Rejected" or "PendingApproval" or "Approved";
+        _submitMaterialOrder.Enabled = order?.Status is "Draft" or "Rejected";
+        _placeMaterialOrder.Enabled = order?.Status == "Approved";
         _receiveMaterialOrder.Enabled = order?.Status is "Ordered" or "PartiallyReceived";
         _cancelMaterialOrder.Enabled = order is not null && order.Status is not ("Received" or "Cancelled");
     }
@@ -402,7 +410,7 @@ public sealed partial class InventoryPurchasingForm
     private async Task ShowMaterialOrderDialogAsync(MaterialPurchaseOrderDto? existing)
     {
         if (_selectedBranch is not { } branch) return;
-        if (existing is not null && existing.Status != "Draft") return;
+        if (existing is not null && existing.Status is not ("Draft" or "Rejected" or "PendingApproval" or "Approved")) return;
         var suppliers = _suppliers.Where(x => x.IsActive || x.Id == existing?.SupplierId).OrderBy(x => x.Name).ToList();
         if (suppliers.Count == 0) { MessageBox.Show(this, "Add an active supplier before creating a material purchase order.", "Material orders", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
         var initialSupplierId = existing?.SupplierId ?? suppliers[0].Id;
@@ -466,7 +474,16 @@ public sealed partial class InventoryPurchasingForm
             if (supplierBox.SelectedItem is not SupplierChoice supplierChoice || supplierChoice.Id is not Guid supplierId) return "Choose a supplier.";
             if (expected.Value is DateTime d && d.Date < DateTime.Today) return "Expected delivery cannot be before today.";
             if (lines.Count == 0) return "Add at least one material line.";
-            try { await _materialsApi.SaveOrderAsync(existing?.Id, new SaveMaterialPurchaseOrderRequest(branch.Id, supplierId, expected.Value?.ToUniversalTime(), notes.Text.Trim(), lines)); await RefreshMaterialOrdersAsync(); return null; }
+            try
+            {
+                var saved = await _materialsApi.SaveOrderAsync(existing?.Id, new SaveMaterialPurchaseOrderRequest(branch.Id, supplierId, expected.Value?.ToUniversalTime(), notes.Text.Trim(), lines));
+                await RefreshMaterialOrdersAsync();
+                _materialOrdersHintText = existing is not null && existing.Status is "PendingApproval" or "Approved"
+                    ? $"Updated {saved.Number}. Its previous approval was invalidated; submit it for approval again."
+                    : existing is null ? $"Saved draft {saved.Number}." : $"Updated draft {saved.Number}.";
+                RefreshHints();
+                return null;
+            }
             catch (Exception ex) { return DescribeError(ex); }
         }
         using var dialog = new EditorDialog(existing is null ? "New material purchase order" : "Edit material purchase order",
@@ -479,10 +496,46 @@ public sealed partial class InventoryPurchasingForm
         dialog.ShowDialog(this);
     }
 
+    private async Task SubmitMaterialOrderForApprovalAsync()
+    {
+        if (CurrentMaterialOrder() is not { } order) return;
+        // Same as the purchase order dialog: the frame follows the taller note box so the box
+        // cannot paint over the rounded top and bottom edges of its outline.
+        const int noteFrameHeight = 108;
+        var note = new TextBox
+        {
+            MaxLength = 500,
+            Multiline = true,
+            Height = 88,
+            ScrollBars = ScrollBars.Vertical
+        };
+        var form = MakeFormGrid(1);
+        form.RowStyles[0] = new RowStyle(SizeType.Absolute, 22 + noteFrameHeight + 4);
+        AddField(form, MakeField("Note for the Branch Manager", note, required: true, frameHeight: noteFrameHeight), 0, 0, span: 2);
+        async Task<string?> SaveAsync()
+        {
+            if (note.Text.Trim().Length < 3)
+                return "Enter a note of at least 3 characters so the manager can review the request.";
+            try
+            {
+                await _materialsApi.SubmitOrderForApprovalAsync(order.Id, note.Text.Trim());
+                await RefreshMaterialOrdersAsync();
+                _materialOrdersHintText = $"{order.Number} is waiting for Branch Manager approval.";
+                RefreshHints();
+                return null;
+            }
+            catch (Exception ex) { return DescribeError(ex); }
+        }
+        using var dialog = new EditorDialog("Submit material order", order.Number,
+            $"{order.SupplierName}. Not placed until the Branch Manager approves.",
+            "Submit for approval", form, 22 + noteFrameHeight + 12, SaveAsync);
+        dialog.ShowDialog(this);
+    }
+
     private async Task PlaceMaterialOrderAsync()
     {
         if (CurrentMaterialOrder() is not { } order) return;
-        if (order.Status != "Draft") return;
+        if (order.Status != "Approved") return;
         if (MessageBox.Show(this, $"Place material order {order.Number} with {order.SupplierName}?",
                 "Place material order", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;

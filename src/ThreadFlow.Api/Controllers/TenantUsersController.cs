@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ThreadFlow.Api.Authentication;
+using ThreadFlow.Api.Modules.ManagementApprovalsReporting;
 using ThreadFlow.Api.Tenancy;
 using ThreadFlow.Domain.Modules.Management;
 using ThreadFlow.Domain.Modules.PlatformAdministration;
@@ -20,6 +21,7 @@ public sealed class TenantUsersController(
     RoleManager<IdentityRole<Guid>> roleManager,
     MasterDbContext masterDb,
     TenantDbContext tenantDb,
+    BranchManagerAssignmentService managerAssignments,
     ICurrentTenantContext currentTenant) : ControllerBase
 {
     [HttpGet("roles")]
@@ -138,6 +140,18 @@ public sealed class TenantUsersController(
         if (branchValidation.Error is not null)
             return BadRequest(new { error = branchValidation.Error });
 
+        var isBranchManager = string.Equals(
+            role, ThreadFlowRoles.BranchManager, StringComparison.OrdinalIgnoreCase);
+        if (isBranchManager && branchValidation.Branch is Branch managerBranch &&
+            await managerAssignments.HasActiveManagerAsync(managerBranch.Id, cancellationToken))
+        {
+            return Conflict(new
+            {
+                error = $"{managerBranch.Name} already has a Branch Manager. " +
+                    "Replace that assignment from branch manager setup instead of inviting a second manager."
+            });
+        }
+
         var email = request.Email.Trim();
         if (await userManager.FindByEmailAsync(email) is not null)
             return Conflict(new { error = "An account already uses this email address." });
@@ -198,6 +212,26 @@ public sealed class TenantUsersController(
         await masterDb.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
+        // The assignment history and the branch's one-manager guarantee are owned by the
+        // assignment service, so inviting a manager uses the same path as replacing one.
+        if (isBranchManager && branchValidation.Branch is Branch assignedBranch)
+        {
+            try
+            {
+                await managerAssignments.AssignAsync(
+                    assignedBranch.Id,
+                    user.Id,
+                    actorId,
+                    "Assigned when the Branch Manager account was invited.",
+                    cancellationToken);
+            }
+            catch (ArgumentException exception)
+            {
+                await userManager.DeleteAsync(user);
+                return Conflict(new { error = exception.Message });
+            }
+        }
+
         return StatusCode(
             StatusCodes.Status201Created,
             new CreateTenantUserResponse(
@@ -237,6 +271,31 @@ public sealed class TenantUsersController(
         if (branch is null)
             return BadRequest(new { error = "Choose an active branch in this company." });
 
+        var assigningActorId = Guid.TryParse(User.FindFirst("sub")?.Value, out var parsedAssignActorId)
+            ? parsedAssignActorId
+            : (Guid?)null;
+
+        // Branch Managers go through the assignment service so the previous manager is ended,
+        // the branch is never left without one, and every change keeps its history.
+        if (roles.Any(role => string.Equals(
+                role, ThreadFlowRoles.BranchManager, StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                await managerAssignments.AssignAsync(
+                    branch.Id,
+                    user.Id,
+                    assigningActorId,
+                    "Branch assignment changed by the Tenant Admin.",
+                    cancellationToken);
+                return NoContent();
+            }
+            catch (ArgumentException exception)
+            {
+                return Conflict(new { error = exception.Message });
+            }
+        }
+
         await using var transaction = await masterDb.Database.BeginTransactionAsync(cancellationToken);
         user.BranchId = branch.Id;
         var updateResult = await userManager.UpdateAsync(user);
@@ -263,6 +322,58 @@ public sealed class TenantUsersController(
         await masterDb.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
+        return NoContent();
+    }
+
+    /// <summary>
+    /// Deactivates an account. A branch's current manager cannot be deactivated until a
+    /// replacement is assigned, so the branch never loses its only manager by accident.
+    /// </summary>
+    [HttpPost("{id:guid}/deactivate")]
+    public async Task<IActionResult> Deactivate(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        var user = await userManager.Users
+            .SingleOrDefaultAsync(
+                candidate => candidate.Id == id && candidate.TenantId == currentTenant.TenantId,
+                cancellationToken);
+        if (user is null || user.IsPlatformAdmin)
+            return NotFound(new { error = "Tenant employee was not found." });
+        var signedInUserId = Guid.TryParse(User.FindFirst("sub")?.Value, out var parsedSelfId)
+            ? parsedSelfId
+            : Guid.Empty;
+        if (user.Id == signedInUserId)
+            return BadRequest(new { error = "You cannot deactivate your own account." });
+
+        var blocker = await managerAssignments.DescribeRemovalBlockerAsync(user.Id, cancellationToken);
+        if (blocker is not null)
+            return Conflict(new { error = blocker });
+
+        user.LockoutEnabled = true;
+        user.LockoutEnd = DateTimeOffset.MaxValue;
+        var result = await userManager.UpdateAsync(user);
+        if (!result.Succeeded)
+        {
+            return BadRequest(new
+            {
+                errors = result.Errors.Select(error => error.Description).ToArray()
+            });
+        }
+
+        var actorId = Guid.TryParse(User.FindFirst("sub")?.Value, out var parsedActorId)
+            ? parsedActorId
+            : (Guid?)null;
+        masterDb.PlatformAuditEntries.Add(new PlatformAuditEntry
+        {
+            ActorUserId = actorId,
+            TenantId = currentTenant.TenantId,
+            Action = "TenantEmployeeDeactivated",
+            EntityType = "PlatformUser",
+            EntityId = user.Id.ToString(),
+            Summary = $"{user.Email} was deactivated in {currentTenant.Code}."
+        });
+        await masterDb.SaveChangesAsync(cancellationToken);
         return NoContent();
     }
 

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using ThreadFlow.Domain.Modules.Approvals;
 using ThreadFlow.Domain.Modules.Crm;
 using ThreadFlow.Domain.Modules.Management;
 using ThreadFlow.Domain.Modules.Sales;
@@ -16,6 +17,7 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
     public DbSet<LoyaltyAccount> LoyaltyAccounts => Set<LoyaltyAccount>();
     public DbSet<LoyaltyTransaction> LoyaltyTransactions => Set<LoyaltyTransaction>();
     public DbSet<LoyaltyReward> LoyaltyRewards => Set<LoyaltyReward>();
+    public DbSet<LoyaltyRewardClaim> LoyaltyRewardClaims => Set<LoyaltyRewardClaim>();
     public DbSet<LoyaltyPolicy> LoyaltyPolicies => Set<LoyaltyPolicy>();
     public DbSet<Product> Products => Set<Product>();
     public DbSet<Sale> Sales => Set<Sale>();
@@ -45,6 +47,14 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
     public DbSet<ProductRecipeLine> ProductRecipeLines => Set<ProductRecipeLine>();
     public DbSet<ProductionOrder> ProductionOrders => Set<ProductionOrder>();
     public DbSet<ProductionOrderRequirement> ProductionOrderRequirements => Set<ProductionOrderRequirement>();
+    public DbSet<BranchOperationalRequest> BranchOperationalRequests => Set<BranchOperationalRequest>();
+    public DbSet<BranchOperationalRequestEvent> BranchOperationalRequestEvents => Set<BranchOperationalRequestEvent>();
+    public DbSet<SaleApprovalRequest> SaleApprovalRequests => Set<SaleApprovalRequest>();
+    public DbSet<SaleApprovalRequestEvent> SaleApprovalRequestEvents => Set<SaleApprovalRequestEvent>();
+    public DbSet<Promotion> Promotions => Set<Promotion>();
+    public DbSet<RetentionAction> RetentionActions => Set<RetentionAction>();
+    public DbSet<RetentionActionCustomer> RetentionActionCustomers => Set<RetentionActionCustomer>();
+    public DbSet<RetentionActionEvent> RetentionActionEvents => Set<RetentionActionEvent>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -102,12 +112,18 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
             entity.Property(x => x.Reference).HasMaxLength(80).IsRequired();
             entity.Property(x => x.Reason).HasMaxLength(500);
             entity.HasIndex(x => new { x.CustomerId, x.OccurredAtUtc });
-            entity.HasIndex(x => x.SaleId).IsUnique().HasFilter("[SaleId] IS NOT NULL");
+            // One sale earns points once. Adjustment rows (refunds, discounts, voids) also carry
+            // the sale id so they stay auditable, so only the earning row is unique per sale.
+            entity.HasIndex(x => x.SaleId).IsUnique()
+                .HasFilter("[SaleId] IS NOT NULL AND [Type] = 'Earned'");
             entity.HasOne<LoyaltyAccount>().WithMany().HasForeignKey(x => x.LoyaltyAccountId)
                 .OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<LoyaltyReward>().WithMany().HasForeignKey(x => x.RewardId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(x => x.RewardClaimId);
+            entity.HasOne<LoyaltyRewardClaim>().WithMany().HasForeignKey(x => x.RewardClaimId)
                 .OnDelete(DeleteBehavior.SetNull);
         });
 
@@ -118,6 +134,25 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
             entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
             entity.HasIndex(x => x.Name).IsUnique();
             entity.Property(x => x.Description).HasMaxLength(500);
+            entity.Property(x => x.DiscountAmount).HasPrecision(18, 2);
+        });
+
+        modelBuilder.Entity<LoyaltyRewardClaim>(entity =>
+        {
+            entity.ToTable("LoyaltyRewardClaims");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.RewardName).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.DiscountAmount).HasPrecision(18, 2);
+            entity.HasIndex(x => new { x.CustomerId, x.Status, x.CreatedAtUtc });
+            // One sale may take several rewards, so SaleId is indexed but not unique: the claim
+            // rows themselves are what prove which rewards a sale consumed.
+            entity.HasIndex(x => x.SaleId);
+            entity.HasIndex(x => x.ReservationId);
+            entity.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<LoyaltyReward>().WithMany().HasForeignKey(x => x.RewardId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<LoyaltyPolicy>(entity =>
@@ -179,6 +214,11 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
             entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
             entity.Property(x => x.DiscountAmount).HasPrecision(18, 2);
             entity.Property(x => x.DiscountReason).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.RewardDiscountAmount).HasPrecision(18, 2);
+            entity.Property(x => x.PromotionDiscountAmount).HasPrecision(18, 2);
+            // A sale can carry several rewards, so the joined names need more room than one.
+            entity.Property(x => x.RewardName).HasMaxLength(500);
+            entity.HasIndex(x => x.RewardClaimId);
             entity.Property(x => x.VoidReason).HasMaxLength(500);
             entity.HasOne<CashierShift>().WithMany().HasForeignKey(x => x.CashierShiftId)
                 .OnDelete(DeleteBehavior.SetNull);
@@ -196,6 +236,11 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
             entity.HasKey(x => x.Id);
             entity.Property(x => x.UnitPrice).HasPrecision(18, 2);
             entity.Property(x => x.LineTotal).HasPrecision(18, 2);
+            entity.Property(x => x.PromotionName).HasMaxLength(120);
+            entity.Property(x => x.PromotionDiscountPerUnit).HasPrecision(18, 2);
+            entity.Property(x => x.PromotionDiscountAmount).HasPrecision(18, 2);
+            entity.HasOne<Promotion>().WithMany().HasForeignKey(x => x.PromotionId)
+                .OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
@@ -322,6 +367,7 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
             entity.HasIndex(x => x.Number).IsUnique();
             entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
             entity.Property(x => x.Notes).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.Revision).HasDefaultValue(0);
             entity.HasIndex(x => new { x.BranchId, x.CreatedAtUtc });
             entity.HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId)
                 .OnDelete(DeleteBehavior.Restrict);
@@ -399,6 +445,7 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
             entity.HasIndex(x => x.Number).IsUnique();
             entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
             entity.Property(x => x.Notes).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.Revision).HasDefaultValue(0);
             entity.HasIndex(x => new { x.BranchId, x.CreatedAtUtc });
             entity.HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
@@ -490,6 +537,145 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
             entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
             entity.HasMany(x => x.Requirements).WithOne().HasForeignKey(x => x.ProductionOrderId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<BranchOperationalRequest>(entity =>
+        {
+            entity.ToTable("BranchOperationalRequests");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Number).HasMaxLength(40).IsRequired();
+            entity.HasIndex(x => x.Number).IsUnique();
+            entity.Property(x => x.RequestType).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Reason).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.Details).HasMaxLength(2000).IsRequired();
+            entity.Property(x => x.RelatedRecordLabel).HasMaxLength(160);
+            entity.Property(x => x.DecisionNote).HasMaxLength(1000);
+            entity.HasIndex(x => new { x.BranchId, x.Status, x.RequestedAtUtc });
+            entity.HasIndex(x => x.RelatedRecordId);
+            // One open approval per order: a second submission cannot stack a duplicate request.
+            // The filter names only the order approval types, so existing historical request rows
+            // of the removed stock-request types can never collide with it.
+            entity.HasIndex(x => new { x.RelatedRecordId, x.RequestType })
+                .IsUnique()
+                .HasFilter("[Status] = 'Pending' AND [RequestType] IN ('PurchaseOrderApproval', 'MaterialOrderApproval')");
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.DestinationBranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<BranchOperationalRequestEvent>(entity =>
+        {
+            entity.ToTable("BranchOperationalRequestEvents");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.EventType).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Note).HasMaxLength(1000);
+            entity.HasIndex(x => new { x.RequestId, x.OccurredAtUtc });
+            entity.HasOne<BranchOperationalRequest>().WithMany()
+                .HasForeignKey(x => x.RequestId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SaleApprovalRequest>(entity =>
+        {
+            entity.ToTable("SaleApprovalRequests");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Number).HasMaxLength(40).IsRequired();
+            entity.HasIndex(x => x.Number).IsUnique();
+            entity.Property(x => x.RequestType).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Reason).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.RequestedAmount).HasPrecision(18, 2);
+            entity.Property(x => x.DecisionNote).HasMaxLength(1000);
+            entity.HasIndex(x => new { x.BranchId, x.Status, x.RequestedAtUtc });
+            entity.HasIndex(x => x.SaleId);
+            // A sale can have only one open request of each kind, so a cashier cannot stack
+            // duplicate refunds or voids while the manager is deciding.
+            entity.HasIndex(x => new { x.SaleId, x.RequestType })
+                .IsUnique()
+                .HasFilter("[Status] = 'Pending'");
+            entity.HasOne<Sale>().WithMany().HasForeignKey(x => x.SaleId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<SaleLine>().WithMany().HasForeignKey(x => x.SaleLineId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<SaleApprovalRequestEvent>(entity =>
+        {
+            entity.ToTable("SaleApprovalRequestEvents");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.EventType).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Note).HasMaxLength(1000);
+            entity.HasIndex(x => new { x.RequestId, x.OccurredAtUtc });
+            entity.HasOne<SaleApprovalRequest>().WithMany()
+                .HasForeignKey(x => x.RequestId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Promotion>(entity =>
+        {
+            entity.ToTable("Promotions");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.Description).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.Scope).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.DiscountType).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.DiscountValue).HasPrecision(18, 2);
+            entity.Property(x => x.Eligibility).HasMaxLength(24).IsRequired();
+            entity.HasIndex(x => new { x.Scope, x.BranchId, x.IsActive });
+            entity.HasIndex(x => new { x.EffectiveFromUtc, x.EffectiveToUtc });
+            entity.HasIndex(x => x.ProductId);
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<RetentionAction>(entity =>
+        {
+            entity.ToTable("RetentionActions");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.TargetSegment).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.TargetDescription).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.Scope).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.SourceInsight).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.PlannedAction).HasMaxLength(2000).IsRequired();
+            entity.Property(x => x.ResponsibleTeam).HasMaxLength(160).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.OutcomeNotes).HasMaxLength(2000).IsRequired();
+            entity.HasIndex(x => new { x.Status, x.DueDateUtc });
+            entity.HasIndex(x => new { x.Scope, x.BranchId });
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(x => x.Customers).WithOne().HasForeignKey(x => x.RetentionActionId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasMany(x => x.Events).WithOne().HasForeignKey(x => x.RetentionActionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RetentionActionCustomer>(entity =>
+        {
+            entity.ToTable("RetentionActionCustomers");
+            entity.HasKey(x => new { x.RetentionActionId, x.CustomerId });
+            entity.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<RetentionActionEvent>(entity =>
+        {
+            entity.ToTable("RetentionActionEvents");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.EventType).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.FromStatus).HasMaxLength(24);
+            entity.Property(x => x.ToStatus).HasMaxLength(24);
+            entity.Property(x => x.Note).HasMaxLength(1000);
+            entity.HasIndex(x => new { x.RetentionActionId, x.OccurredAtUtc });
         });
 
         modelBuilder.Entity<ProductionOrderRequirement>(entity =>

@@ -35,6 +35,11 @@ namespace ThreadFlow.WinForms
             if (ApiSession.HasRole("TenantAdmin"))
                 return new TenantAdminForm();
 
+            // Branch Managers get their own branch-scoped workspace, never the company-wide
+            // Owner/Manager shell, even when the account also holds a staff role.
+            if (ApiSession.HasRole("BranchManager"))
+                return new BranchManagerForm();
+
             if (ApiSession.HasRole("InventoryPurchasingStaff"))
                 return new InventoryPurchasingForm();
 

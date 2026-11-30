@@ -1,4 +1,6 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using ThreadFlow.Api.Modules.CustomerServiceAndLoyalty;
+using ThreadFlow.Domain.Modules.Crm;
 using ThreadFlow.Domain.Modules.Management;
 using ThreadFlow.Domain.Modules.Sales;
 using ThreadFlow.Infrastructure.data.Tenant;
@@ -13,12 +15,14 @@ public sealed record CreateSaleCommand(
     Guid CashierShiftId,
     Guid CashierUserId,
     Guid? CustomerId,
+    IReadOnlyList<Guid> RewardClaimIds,
+    Guid? RewardReservationId,
     decimal DiscountAmount,
     string DiscountReason,
     IReadOnlyList<CreateSaleLineCommand> Lines,
     IReadOnlyList<CreateSalePaymentCommand> Payments);
 
-public sealed class CreateSale(TenantDbContext db)
+public sealed class CreateSale(TenantDbContext db, LoyaltyService loyalty, PromotionPricingService promotionPricing)
 {
     public async Task<Sale> ExecuteAsync(
         CreateSaleCommand command,
@@ -78,6 +82,44 @@ public sealed class CreateSale(TenantDbContext db)
             throw new ArgumentException("The selected customer does not exist.");
         }
 
+        var rewardClaimIds = command.RewardClaimIds?.ToList() ?? [];
+        if (rewardClaimIds.Distinct().Count() != rewardClaimIds.Count)
+            throw new ArgumentException("A reward can be applied to a sale only once.");
+
+        List<LoyaltyRewardClaim> rewardClaims = [];
+        if (rewardClaimIds.Count > 0)
+        {
+            if (command.CustomerId is null)
+                throw new ArgumentException("Select the customer who owns these rewards before applying them.");
+
+            // A claim on another till's unfinished sale is not this sale's to take, and one whose
+            // reservation has expired is available again.
+            await loyalty.ReleaseExpiredReservationsAsync(cancellationToken);
+
+            rewardClaims = await db.LoyaltyRewardClaims.AsNoTracking()
+                .Where(claim => rewardClaimIds.Contains(claim.Id) &&
+                    claim.CustomerId == command.CustomerId.Value)
+                .ToListAsync(cancellationToken);
+            if (rewardClaims.Count != rewardClaimIds.Count)
+                throw new ArgumentException("One or more of the selected rewards are not available for this customer.");
+
+            foreach (var claim in rewardClaims)
+            {
+                if (claim.Status == LoyaltyRewardClaim.UsedStatus)
+                    throw new ArgumentException($"{claim.RewardName} has already been used by another sale.");
+                if (claim.Status == LoyaltyRewardClaim.ReservedStatus &&
+                    (claim.ReservationId != command.RewardReservationId ||
+                        claim.ReservedByUserId != command.CashierUserId))
+                    throw new ArgumentException(
+                        $"{claim.RewardName} is reserved by another sale. Refresh the customer's rewards and try again.");
+                if (claim.Status != LoyaltyRewardClaim.AvailableStatus &&
+                    claim.Status != LoyaltyRewardClaim.ReservedStatus)
+                    throw new ArgumentException($"{claim.RewardName} is not available.");
+                if (claim.DiscountAmount <= 0)
+                    throw new ArgumentException($"{claim.RewardName} has no discount value.");
+            }
+        }
+
         var productIds = command.Lines.Select(line => line.ProductId).ToList();
 
         var products = await db.Products
@@ -89,6 +131,14 @@ public sealed class CreateSale(TenantDbContext db)
 
         await using var transaction =
             await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var promotionPrices = await promotionPricing.CalculateAsync(
+            command.BranchId,
+            command.CustomerId,
+            command.Lines.Select(line => new PromotionPricingInput(
+                line.ProductId, line.Quantity, products[line.ProductId].UnitPrice)).ToArray(),
+            cancellationToken: cancellationToken);
+        var promotionByProduct = promotionPrices.ToDictionary(line => line.ProductId);
 
         foreach (var line in command.Lines.OrderBy(line => line.ProductId))
         {
@@ -120,13 +170,43 @@ public sealed class CreateSale(TenantDbContext db)
                 ProductId = product.Id,
                 Quantity = line.Quantity,
                 UnitPrice = product.UnitPrice,
+                PromotionId = promotionByProduct[line.ProductId].PromotionId,
+                PromotionName = promotionByProduct[line.ProductId].PromotionName,
+                PromotionDiscountPerUnit = promotionByProduct[line.ProductId].DiscountPerUnit,
+                PromotionDiscountAmount = promotionByProduct[line.ProductId].DiscountAmount,
                 LineTotal = product.UnitPrice * line.Quantity
             };
         }).ToList();
 
         var subtotal = saleLines.Sum(line => line.LineTotal);
-        if (command.DiscountAmount > subtotal)
+        var promotionDiscount = saleLines.Sum(line => line.PromotionDiscountAmount);
+        var rewardDiscount = rewardClaims.Sum(claim => claim.DiscountAmount);
+        var totalDiscount = command.DiscountAmount + rewardDiscount + promotionDiscount;
+        if (totalDiscount > subtotal)
             throw new ArgumentException("Discount cannot exceed the sale subtotal.");
+        if (totalDiscount == subtotal)
+            throw new ArgumentException("The discount must leave an amount due for payment.");
+
+        var rewardNames = string.Join(", ", rewardClaims.Select(claim => claim.RewardName));
+        var discountReason = command.DiscountReason?.Trim() ?? string.Empty;
+        var promotionNames = saleLines.Where(line => line.PromotionName is not null)
+            .Select(line => line.PromotionName!).Distinct().ToArray();
+        if (promotionNames.Length > 0)
+        {
+            var promotionText = string.Join(", ", promotionNames);
+            discountReason = string.IsNullOrWhiteSpace(discountReason)
+                ? $"Promotions: {promotionText}"
+                : $"{discountReason} · Promotions: {promotionText}";
+        }
+        if (rewardClaims.Count > 0)
+        {
+            var rewardText = RewardLabel(rewardNames);
+            discountReason = string.IsNullOrWhiteSpace(discountReason)
+                ? $"Rewards: {rewardText}"
+                : $"{discountReason} · Rewards: {rewardText}";
+        }
+        if (discountReason.Length > 500)
+            throw new ArgumentException("Discount reason must be 500 characters or fewer.");
 
         var saleNumber =
             $"TF-{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..8]}";
@@ -138,9 +218,13 @@ public sealed class CreateSale(TenantDbContext db)
             CashierShiftId = command.CashierShiftId,
             CashierUserId = command.CashierUserId,
             CustomerId = command.CustomerId,
-            DiscountAmount = command.DiscountAmount,
-            DiscountReason = command.DiscountReason?.Trim() ?? string.Empty,
-            TotalAmount = subtotal - command.DiscountAmount,
+            DiscountAmount = totalDiscount,
+            DiscountReason = discountReason,
+            TotalAmount = subtotal - totalDiscount,
+            RewardClaimId = rewardClaims.Count > 0 ? rewardClaims[0].Id : null,
+            RewardDiscountAmount = rewardDiscount,
+            RewardName = RewardLabel(rewardNames),
+            PromotionDiscountAmount = promotionDiscount,
             Lines = saleLines,
             Payments = command.Payments.Select(payment => new SalePayment
             {
@@ -153,6 +237,32 @@ public sealed class CreateSale(TenantDbContext db)
         {
             throw new ArgumentException(
                 "Payment amounts must add up to the sale total.");
+        }
+
+        foreach (var rewardClaim in rewardClaims)
+        {
+            // The conditional update is what makes applying a claim safe under two tills at once:
+            // only one request can move the claim to Used and link its sale. A reserved claim is
+            // only taken when this sale made the reservation.
+            var claimId = rewardClaim.Id;
+            var claimed = await db.LoyaltyRewardClaims
+                .Where(claim => claim.Id == claimId &&
+                    claim.CustomerId == command.CustomerId!.Value &&
+                    (claim.Status == LoyaltyRewardClaim.AvailableStatus ||
+                        (claim.Status == LoyaltyRewardClaim.ReservedStatus &&
+                            claim.ReservationId == command.RewardReservationId &&
+                            claim.ReservedByUserId == command.CashierUserId)))
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(claim => claim.Status, LoyaltyRewardClaim.UsedStatus)
+                    .SetProperty(claim => claim.SaleId, sale.Id)
+                    .SetProperty(claim => claim.UsedAtUtc, sale.OccurredAtUtc)
+                    .SetProperty(claim => claim.UsedByUserId, command.CashierUserId)
+                    .SetProperty(claim => claim.ReservationId, (Guid?)null)
+                    .SetProperty(claim => claim.ReservedAtUtc, (DateTime?)null)
+                    .SetProperty(claim => claim.ReservedByUserId, (Guid?)null),
+                    cancellationToken);
+            if (claimed != 1)
+                throw new ArgumentException($"{rewardClaim.RewardName} has already been used by another sale.");
         }
 
         db.Sales.Add(sale);
@@ -172,8 +282,18 @@ public sealed class CreateSale(TenantDbContext db)
             });
         }
         await db.SaveChangesAsync(cancellationToken);
+
+        // Earning happens in the same transaction as the sale, so a completed sale and its points
+        // are recorded together. The service awards nothing when the policy is off, and its ledger
+        // index keeps a sale from earning twice.
+        await loyalty.AwardSaleAsync(sale, command.CashierUserId, cancellationToken);
+
         await transaction.CommitAsync(cancellationToken);
 
         return sale;
     }
+
+    /// <summary>The reward names live in a 500-character column; a long stack is trimmed to fit.</summary>
+    private static string? RewardLabel(string names) =>
+        names.Length == 0 ? null : names.Length <= 500 ? names : $"{names[..497]}…";
 }

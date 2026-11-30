@@ -12,6 +12,9 @@ public sealed class PurchaseOrder
     public DateTime? OrderedAtUtc { get; set; }
     public Guid? CreatedByUserId { get; set; }
     public string Notes { get; set; } = string.Empty;
+
+    /// <summary>Incremented on every edit so an approval only covers the contents it reviewed.</summary>
+    public int Revision { get; set; }
     public List<PurchaseOrderLine> Lines { get; set; } = [];
 }
 
