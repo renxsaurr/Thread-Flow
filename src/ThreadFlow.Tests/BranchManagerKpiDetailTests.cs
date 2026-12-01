@@ -350,7 +350,8 @@ public sealed class BranchManagerKpiDetailTests : IDisposable
 
         Assert.Equal(1, Assert.Single(sales).Quantity);
         Assert.Equal(120m, Assert.Single(sales).Amount);
-        Assert.Equal(4, Assert.Single(units).Quantity);
+        // Three units on the valid sale; the voided sale's unit is excluded.
+        Assert.Equal(3, Assert.Single(units).Quantity);
         Assert.Equal(100m, Assert.Single(net).Amount);
         Assert.Equal(new[] { "A-RETURN-1" }, refunds.Select(row => row.Reference));
         Assert.Equal(20m, Assert.Single(refunds).Amount);

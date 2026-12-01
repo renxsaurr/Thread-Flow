@@ -157,6 +157,80 @@ public sealed class TenantOwnerWorkflowTests : IDisposable
         Assert.Single(onlyNorth.Branches);
     }
 
+    [Fact]
+    public async Task Company_performance_values_gross_before_discounts_and_counts_a_post_sale_discount_once()
+    {
+        var branch = await SeedBranchAsync("MAIN", "Main Branch");
+        var product = await SeedProductAsync();
+        var now = DateTime.UtcNow;
+
+        // A sale stores the amount after every discount (75) and the discount given away (25).
+        var discounted = await SeedSaleAsync(branch, product, "S-1", 75m, "Discounted",
+            now.AddDays(-2), customerId: null);
+        discounted.DiscountAmount = 25m;
+        var refunded = await SeedSaleAsync(branch, product, "S-2", 50m, "Completed",
+            now.AddDays(-1), customerId: null);
+
+        // One real refund of 10 and the 5 that an approved post-sale discount handed back. The
+        // post-sale discount is already inside DiscountAmount, so it must not count as a refund.
+        var postSaleDiscountReturn = new SaleReturn
+        {
+            ReturnNumber = "RT-DISCOUNT",
+            SaleId = discounted.Id,
+            BranchId = branch.Id,
+            RecordedByUserId = _actorId,
+            OccurredAtUtc = now.AddDays(-1),
+            Reason = "Approved post-sale discount: loyalty gesture",
+            RefundAmount = 5m
+        };
+        _db.SaleReturns.AddRange(postSaleDiscountReturn, new SaleReturn
+        {
+            ReturnNumber = "RT-REFUND",
+            SaleId = refunded.Id,
+            BranchId = branch.Id,
+            RecordedByUserId = _actorId,
+            OccurredAtUtc = now,
+            Reason = "Approved refund",
+            RefundAmount = 10m
+        });
+        _db.SaleApprovalRequests.Add(new SaleApprovalRequest
+        {
+            Number = "SAREQ-1",
+            SaleId = discounted.Id,
+            BranchId = branch.Id,
+            RequestType = SaleApprovalRequest.DiscountType,
+            Status = SaleApprovalRequest.ApprovedStatus,
+            RequestedAmount = 5m,
+            Reason = "Loyalty gesture",
+            RequestedByUserId = _actorId,
+            DecidedByUserId = _actorId,
+            DecidedAtUtc = now,
+            ResultSaleReturnId = postSaleDiscountReturn.Id
+        });
+        await _db.SaveChangesAsync();
+
+        var service = new CompanyPerformanceService(_db, new GetBranchPerformance(_db));
+        var report = await service.ExecuteAsync(new CompanyPerformanceQuery(
+            new DateTimeOffset(now.AddDays(-7)),
+            new DateTimeOffset(now.AddDays(1))));
+
+        Assert.Equal(150m, report.GrossSales);
+        Assert.Equal(25m, report.Discounts);
+        Assert.Equal(1, report.RefundCount);
+        Assert.Equal(10m, report.RefundAmount);
+        Assert.Equal(115m, report.NetSales);
+        Assert.Equal(2, report.UnitsSold);
+
+        var row = Assert.Single(report.Branches);
+        Assert.Equal(report.GrossSales, row.GrossSales);
+        Assert.Equal(report.NetSales, row.NetSales);
+
+        // The drill-down keeps the post-sale discount in sales and discounts, never in refunds.
+        Assert.Contains(report.Details, detail =>
+            detail.Metric == BranchManagerMetricKeys.Refunds && detail.Reference == "RT-REFUND");
+        Assert.DoesNotContain(report.Details, detail => detail.Reference == "RT-DISCOUNT");
+    }
+
     // ---- CRM insights ----
 
     [Fact]
@@ -192,6 +266,8 @@ public sealed class TenantOwnerWorkflowTests : IDisposable
             now.AddDays(-1), repeat.Id);
         await SeedSaleAsync(branch, product, "S-VOID", 999m, "Voided",
             now.AddDays(-1), repeat.Id);
+        await SeedSaleAsync(branch, product, "S-WALKIN", 50m, "Completed",
+            now.AddDays(-1), null);
 
         var account = new LoyaltyAccount
         {
@@ -263,8 +339,9 @@ public sealed class TenantOwnerWorkflowTests : IDisposable
         var groups = report.Charts.Single(chart => chart.Key == CrmInsightsService.GroupsMetric);
         Assert.Equal(160m, groups.Points.Single(point => point.Label == "First-time").Primary);
         Assert.Equal(70m, groups.Points.Single(point => point.Label == "Repeat").Primary);
+        Assert.Equal(50m, groups.Points.Single(point => point.Label == "Walk-in").Primary);
 
-        // Net customer sales exclude the 999 voided sale.
+        // Net customer sales exclude the voided sale and walk-in sales, but keep identified buyers.
         Assert.Equal("230.00", report.Kpis.Single(kpi => kpi.Key == "sales").Value);
         Assert.Equal("10", report.Kpis.Single(kpi => kpi.Key == "points-earned").Value);
         Assert.Equal("4", report.Kpis.Single(kpi => kpi.Key == "points-redeemed").Value);
@@ -279,6 +356,41 @@ public sealed class TenantOwnerWorkflowTests : IDisposable
             row.Metric == CrmInsightsService.SalesMetric && row.Reference == "S-1");
         Assert.DoesNotContain(report.Details,
             row => row.Reference == "S-VOID" && row.Metric == CrmInsightsService.SalesMetric);
+        Assert.DoesNotContain(report.Details,
+            row => row.Reference == "S-WALKIN" && row.Metric == CrmInsightsService.SalesMetric);
+        Assert.Contains(report.Details,
+            row => row.Reference == "S-WALKIN" && row.Metric == CrmInsightsService.GroupsMetric);
+
+        // Every KPI card and every graph has its own records behind its modal.
+        foreach (var kpi in report.Kpis)
+            Assert.Contains(report.Details, row => row.Metric == kpi.Key);
+
+        // Purchase frequency and recency are two separate distributions, never paired by position.
+        var frequency = report.Charts.Single(
+            chart => chart.Key == CrmInsightsService.FrequencyMetric);
+        Assert.Equal(CrmChartKinds.Distribution, frequency.Kind);
+        Assert.Equal(4, frequency.Points.Count);
+        Assert.All(frequency.Points, point => Assert.Equal(0m, point.Secondary));
+
+        var recency = report.Charts.Single(
+            chart => chart.Key == CrmInsightsService.RecencyMetric);
+        Assert.Equal(CrmChartKinds.Distribution, recency.Kind);
+        Assert.Equal(4, recency.Points.Count);
+        Assert.All(recency.Points, point => Assert.Equal(0m, point.Secondary));
+        Assert.Equal(
+            new[] { "Last 30 days", "31–60 days", "61–90 days", "Over 90 days" },
+            recency.Points.Select(point => point.Label).ToArray());
+        Assert.Contains(report.Details, row => row.Metric == CrmInsightsService.RecencyMetric);
+
+        // The interaction graph keeps the open/resolved split beside each type.
+        Assert.Equal(CrmChartKinds.Distribution, interactions.Kind);
+        Assert.Contains("0 open · 1 resolved",
+            interactions.Points.Single(point => point.Label == "Complaint").Annotation);
+
+        // The label and the calculation agree: customer sales exclude walk-ins.
+        var salesKpi = report.Kpis.Single(kpi => kpi.Key == "sales");
+        Assert.Equal("Net customer sales", salesKpi.Label);
+        Assert.Contains("Walk-in sales are excluded", salesKpi.Description);
     }
 
     // ---- Promotions ----

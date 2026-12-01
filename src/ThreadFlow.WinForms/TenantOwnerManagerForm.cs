@@ -132,7 +132,8 @@ public sealed partial class TenantOwnerManagerForm : Form
     private readonly SidebarNavButton _navInteractions = new("Customer Interactions", NavIcon.Interactions);
     private readonly SidebarNavButton _navSales = new("Sales", NavIcon.Sales);
     private readonly SidebarNavButton _navPerformance = new("Business Performance", NavIcon.Performance);
-    private readonly SidebarNavButton _navInsights = new("CRM Insights & Retention", NavIcon.Insights);
+    private readonly SidebarNavButton _navInsights = new("Insights & graphs", NavIcon.Insights);
+    private readonly SidebarNavButton _navRetention = new("Retention", NavIcon.Retention);
     private readonly SidebarNavButton _navBranches = new("Manage Branches", NavIcon.Branches);
     private readonly SidebarNavButton _navLogout = new("Log out", NavIcon.LogOut);
     private readonly HeaderSearchBox _search = new("Search branches");
@@ -171,6 +172,7 @@ public sealed partial class TenantOwnerManagerForm : Form
         Sales,
         Performance,
         Insights,
+        Retention,
         Branches,
         LogOut
     }
@@ -184,6 +186,7 @@ public sealed partial class TenantOwnerManagerForm : Form
         Interactions,
         Performance,
         Insights,
+        Retention,
         Branches
     }
 
@@ -268,7 +271,6 @@ public sealed partial class TenantOwnerManagerForm : Form
                 await LoadApprovalsAsync();
                 await LoadPromotionCatalogAsync();
                 await RefreshPromotionsAsync();
-                await LoadCompanyPerformanceAsync();
                 await LoadInsightsAsync();
                 await RefreshRetentionAsync();
             }
@@ -316,6 +318,7 @@ public sealed partial class TenantOwnerManagerForm : Form
             BuildApprovalsPage(contentWidth);
             BuildPromotionsPage(contentWidth);
             BuildInsightsPage(contentWidth);
+            BuildRetentionPage(contentWidth);
         }
 
         if (_canUseCustomerService)
@@ -331,7 +334,8 @@ public sealed partial class TenantOwnerManagerForm : Form
             _sidebar, _sidebarEdge, _title, _subtitle, headerDivider,
             .. _homePageControls, .. _overviewPageControls, .. _approvalsPageControls,
             .. _promotionsPageControls, .. _interactionsPageControls,
-            .. _performancePageControls, .. _insightsPageControls, .. _branchesPageControls
+            .. _performancePageControls, .. _insightsPageControls,
+            .. _retentionPageControls, .. _branchesPageControls
         ]);
 
         // The first module this account can use is the page that opens first.
@@ -358,6 +362,7 @@ public sealed partial class TenantOwnerManagerForm : Form
         _navInteractions.Active = view == WorkspaceView.Interactions;
         _navPerformance.Active = view == WorkspaceView.Performance;
         _navInsights.Active = view == WorkspaceView.Insights;
+        _navRetention.Active = view == WorkspaceView.Retention;
         _navBranches.Active = view == WorkspaceView.Branches;
 
         switch (view)
@@ -375,8 +380,12 @@ public sealed partial class TenantOwnerManagerForm : Form
                 _subtitle.Text = "Company selling-price promotions. Catalog prices stay in Inventory/Purchasing.";
                 break;
             case WorkspaceView.Insights:
-                _title.Text = "CRM insights & retention";
-                _subtitle.Text = "Customer analytics, loyalty and saved retention plans for the company.";
+                _title.Text = "Insights & graphs";
+                _subtitle.Text = "Customer acquisition, buying behaviour, loyalty and service for the dates you choose.";
+                break;
+            case WorkspaceView.Retention:
+                _title.Text = "Retention";
+                _subtitle.Text = "Saved follow-up plans for customers who need attention. Plans are recorded manually.";
                 break;
             case WorkspaceView.Interactions:
                 _title.Text = "Customer interactions";
@@ -408,6 +417,9 @@ public sealed partial class TenantOwnerManagerForm : Form
         SetPageVisible(_interactionsPageControls, view == WorkspaceView.Interactions);
         SetPageVisible(_performancePageControls, view == WorkspaceView.Performance);
         SetPageVisible(_insightsPageControls, view == WorkspaceView.Insights);
+        if (view == WorkspaceView.Insights)
+            SetInsightsMode(_insightsMode);
+        SetPageVisible(_retentionPageControls, view == WorkspaceView.Retention);
         SetPageVisible(_branchesPageControls, view == WorkspaceView.Branches);
     }
 
@@ -536,6 +548,11 @@ public sealed partial class TenantOwnerManagerForm : Form
         _navSales.Click += (_, _) => OpenSales(); // Sales is its own window, so it never becomes the active page.
         _navPerformance.Click += (_, _) => ShowView(WorkspaceView.Performance);
         _navInsights.Click += (_, _) => ShowView(WorkspaceView.Insights);
+        _navRetention.Click += async (_, _) =>
+        {
+            ShowView(WorkspaceView.Retention);
+            await RefreshRetentionAsync();
+        };
         _navBranches.Click += (_, _) => ShowView(WorkspaceView.Branches);
         _navLogout.Click += (_, _) => LogOut();
 
@@ -556,7 +573,11 @@ public sealed partial class TenantOwnerManagerForm : Form
         if (_canViewReports)
             navItems.Add(_navPerformance);
         if (_isOwnerManager)
+        {
             navItems.Add(_navInsights);
+            navItems.Add(_navRetention);
+        }
+
         if (_canManageBranches)
             navItems.Add(_navBranches);
 
@@ -1261,8 +1282,6 @@ public sealed partial class TenantOwnerManagerForm : Form
             ApplyGridMetrics(_approvalsGrid);
             ApplyGridMetrics(_promotionsGrid);
             ApplyGridMetrics(_companyBranchGrid);
-            ApplyGridMetrics(_companyDetailGrid);
-            ApplyGridMetrics(_insightsDetailGrid);
             ApplyGridMetrics(_retentionGrid);
         }
 
@@ -1970,6 +1989,18 @@ public sealed partial class TenantOwnerManagerForm : Form
                         ]);
                         g.DrawEllipse(pen, bounds.X + 4.5f * scale, bounds.Y + 4.5f * scale,
                             2.5f * scale, 2.5f * scale);
+                        break;
+                    }
+
+                case NavIcon.Retention:
+                    {
+                        // A follow-up target: an outer ring, a centre and an arrow into it.
+                        var ring = bounds.Width * 0.34f;
+                        g.DrawEllipse(pen, cx - ring, cy - ring, ring * 2f, ring * 2f);
+                        g.DrawEllipse(pen, cx - 1.5f * scale, cy - 1.5f * scale,
+                            3f * scale, 3f * scale);
+                        g.DrawLine(pen, cx + 2f * scale, cy - 2f * scale,
+                            bounds.Right - 1f * scale, bounds.Y + 1f * scale);
                         break;
                     }
 
@@ -3282,6 +3313,7 @@ public sealed partial class TenantOwnerManagerForm : Form
     private sealed class StatTile : Control
     {
         private string _value = "-";
+        private string? _detail;
         private bool _selected;
 
         public StatTile(string caption)
@@ -3350,6 +3382,21 @@ public sealed partial class TenantOwnerManagerForm : Form
             }
         }
 
+        /// <summary>
+        /// Optional quiet line under the value. The performance cards use it to say what the
+        /// figure includes (before discounts, voided value) without shortening the value itself.
+        /// </summary>
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public string? Detail
+        {
+            get => _detail;
+            set
+            {
+                _detail = value;
+                Invalidate();
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
@@ -3373,12 +3420,16 @@ public sealed partial class TenantOwnerManagerForm : Form
             var padding = (int)Math.Round(16 * scale);
             var innerWidth = Math.Max(1, Width - padding * 2);
             var captionBounds = new Rectangle(
-                padding, (int)Math.Round(14 * scale), innerWidth, (int)Math.Round(20 * scale));
+                padding, (int)Math.Round(12 * scale), innerWidth, (int)Math.Round(20 * scale));
+            var hasDetail = !string.IsNullOrWhiteSpace(Detail);
+            var footerHeight = (int)Math.Round((hasDetail ? 26 : 10) * scale);
             var valueBounds = new Rectangle(
                 padding,
-                captionBounds.Bottom + (int)Math.Round(4 * scale),
+                captionBounds.Bottom + (int)Math.Round(2 * scale),
                 innerWidth,
-                Math.Max(1, Height - captionBounds.Bottom - (int)Math.Round(18 * scale)));
+                Math.Max(
+                    1,
+                    Height - captionBounds.Bottom - footerHeight - (int)Math.Round(6 * scale)));
 
             const TextFormatFlags flags =
                 TextFormatFlags.Left |
@@ -3388,7 +3439,46 @@ public sealed partial class TenantOwnerManagerForm : Form
                 TextFormatFlags.EndEllipsis;
 
             TextRenderer.DrawText(g, Caption, LabelFont, captionBounds, Palette.TextSecondary.Color, flags);
-            TextRenderer.DrawText(g, Value, StatValueFont, valueBounds, Palette.TextPrimary.Color, flags);
+
+            // A long currency figure must stay fully readable, so shrink only the number until it
+            // fits the row left under the caption, in both width and height. Fitting the height as
+            // well keeps the digits whole when the system text scaling enlarges the font.
+            using (var valueFont = FitValueFont(innerWidth, valueBounds.Height))
+                TextRenderer.DrawText(g, Value, valueFont, valueBounds, Palette.TextPrimary.Color, flags);
+
+            if (hasDetail)
+            {
+                var detailBounds = new Rectangle(
+                    padding,
+                    valueBounds.Bottom + (int)Math.Round(2 * scale),
+                    innerWidth,
+                    (int)Math.Round(18 * scale));
+                TextRenderer.DrawText(
+                    g, Detail, SubtitleFont, detailBounds, Palette.TextSecondary.Color, flags);
+            }
+        }
+
+        /// <summary>
+        /// The largest value font whose number fits the card, so a wide figure steps down a point
+        /// at a time instead of losing its last digits to an ellipsis.
+        /// </summary>
+        private Font FitValueFont(int width, int height)
+        {
+            for (var size = StatValueFont.Size; size > 11f; size -= 1f)
+            {
+                var candidate = new Font(StatValueFont.FontFamily, size, StatValueFont.Style);
+                var measured = TextRenderer.MeasureText(
+                    Value,
+                    candidate,
+                    new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                if (measured.Width <= width && measured.Height <= height)
+                    return candidate;
+
+                candidate.Dispose();
+            }
+
+            return new Font(StatValueFont.FontFamily, 11f, StatValueFont.Style);
         }
     }
 

@@ -15,7 +15,8 @@ public sealed record BranchManagerDetailRow(
     decimal? SecondaryAmount,
     decimal? Quantity,
     decimal? ReorderLevel,
-    string Detail);
+    string Detail,
+    Guid? BranchId = null);
 
 /// <summary>Stable metric keys shared by the API and the Branch Manager client.</summary>
 public static class BranchManagerMetricKeys

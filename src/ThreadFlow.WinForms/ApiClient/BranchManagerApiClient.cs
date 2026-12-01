@@ -219,7 +219,8 @@ public sealed record BranchManagerDetailRowDto(
     decimal? SecondaryAmount,
     decimal? Quantity,
     decimal? ReorderLevel,
-    string Detail);
+    string Detail,
+    Guid? BranchId = null);
 
 public sealed record OrderApprovalLineDto(
     Guid LineId,
@@ -285,7 +286,8 @@ public sealed record BranchPerformanceDayDto(
     DateTime DateUtc,
     int SaleCount,
     int UnitsSold,
-    decimal NetSales,
+    decimal GrossSales,
+    decimal Discounts,
     decimal Refunds);
 
 public sealed record BranchPerformanceDto(

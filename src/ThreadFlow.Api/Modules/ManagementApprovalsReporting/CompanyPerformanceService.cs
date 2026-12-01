@@ -43,8 +43,10 @@ public sealed record CompanyPerformanceReport(
 /// <summary>
 /// Company-wide sales performance. Each branch is measured by the same query the Branch Manager
 /// dashboard uses, then the branch figures are summed, so a company total always equals the sum of
-/// the branch reports. Completed, refunded and discounted sales count; voided sales are reported
-/// separately and never inflate net sales.
+/// the branch reports. Gross sales are the value of valid (completed, refunded, discounted) sales
+/// before discounts; discounts count once, refunds come from the return records excluding the
+/// returns that approved post-sale discounts already write, and net sales are gross less discounts
+/// less refunds. Voided sales are reported separately and never inflate gross, net or units.
 /// </summary>
 public sealed class CompanyPerformanceService(
     TenantDbContext db,
@@ -93,8 +95,8 @@ public sealed class CompanyPerformanceService(
                 report.RefundAmount,
                 report.NetSales,
                 report.AverageSale));
-            // Company detail rows name their branch, so a row can always be traced to the store
-            // that produced it even when the table mixes every branch.
+            // Company detail rows name their branch and keep its id, so a row can always be
+            // traced to the store that produced it even when the report mixes every branch.
             details.AddRange(report.Details.Select(row => row with
             {
                 Detail = string.IsNullOrWhiteSpace(row.Detail)

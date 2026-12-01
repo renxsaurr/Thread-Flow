@@ -1542,7 +1542,7 @@ public sealed partial class BranchManagerForm : Form
 
         var summary =
             $"{report.BranchName} · {report.SaleCount:N0} sale(s), " +
-            $"average {TenantCurrencyFormatter.Format(report.AverageSale)} · " +
+            $"average net sale {TenantCurrencyFormatter.Format(report.AverageSale)} · " +
             $"{report.RefundCount:N0} refund(s), {report.VoidCount:N0} void(s)";
         SetHint(_performanceHint, summary, isError: false);
         BindPerformanceDetails();

@@ -70,32 +70,62 @@ public sealed partial class TenantOwnerManagerForm
     private readonly StatTile _companyNet = new("Net sales");
     private readonly StatTile _companyRefunds = new("Refunds");
     private readonly StatTile _companyVoids = new("Voids");
+    private readonly Dictionary<CompanyPerformanceMetric, StatTile> _companyTiles = [];
+    private readonly Label _companyComparisonHeading = new();
+    private readonly Label _companyComparisonEmpty = new();
+    private readonly RoundedButton _companyViewRecords = MakeSecondaryButton("View records");
     private readonly DataGridView _companyBranchGrid = new();
     private readonly Panel _companyBranchGridCard = new();
-    private readonly DataGridView _companyDetailGrid = new();
-    private readonly Panel _companyDetailGridCard = new();
     private readonly Label _companyPerformanceStatus = new();
+    private CompanyPerformanceDto? _companyReport;
+    private CompanyPerformanceMetric? _selectedCompanyMetric;
+    private bool _companyMetricSyncing;
 
-    // CRM insights and retention page.
+    // Insights & graphs page. Filters and KPI cards sit directly on the page, like Business
+    // Performance. The Charts view alone uses a scrollable canvas.
     private readonly Panel _insightsScroll = new();
+    private readonly Panel _chartsCanvas = new();
+    private readonly ChartsScrollGutter _chartsScrollGutter = new();
+    private readonly TableLayoutPanel _insightsFilters = new();
+    private readonly InsightsViewSwitch _insightsViewSwitch = new();
+    private readonly Label _acquisitionHeading = new();
+    private readonly Label _acquisitionCaption = new();
+    private readonly Label _behaviourHeading = new();
+    private readonly Label _behaviourCaption = new();
+    private readonly Label _loyaltyHeading = new();
+    private readonly Label _loyaltyCaption = new();
+    private readonly Label _chartsScope = new();
+    private readonly Label _chartsStatus = new();
     private readonly DateField _insightsFrom = new();
     private readonly DateField _insightsTo = new();
     private readonly ComboBox _insightsBranch = new SelectBox();
     private readonly RoundedButton _loadInsights = MakePrimaryButton("Load insights");
+    private readonly Label _insightsStatus = new();
+    private CrmInsightsDto? _insights;
+    private InsightsLoadState _insightsLoadState = InsightsLoadState.NotLoaded;
+    private InsightsMode _insightsMode = InsightsMode.Insights;
+    private string _selectedInsightMetric = CrmInsightKeys.NewCustomers;
+    private readonly Dictionary<string, StatTile> _insightTiles = [];
+    private readonly List<(string Key, StatTile Tile)> _insightTileOrder = [];
+    private Control[] _insightsContentControls = [];
+    private readonly List<InsightChart> _insightCharts = [];
+    private bool _insightsArranging;
+    private bool? _insightsFiltersNarrow;
+
+    // Retention page: saved follow-up plans, kept apart from the customer insights.
+    private readonly Label _retentionHeading = new();
+    private readonly Label _retentionCaption = new();
     private readonly RoundedButton _retentionRefresh = MakeSecondaryButton("Refresh actions");
     private readonly RoundedButton _newRetentionAction = MakePrimaryButton("New retention action");
     private readonly RoundedButton _editRetentionAction = MakeSecondaryButton("Edit plan");
     private readonly RoundedButton _changeRetentionStatus = MakeSecondaryButton("Change status");
-    private readonly DataGridView _insightsDetailGrid = new();
     private readonly DataGridView _retentionGrid = new();
-    private readonly Label _insightsStatus = new();
+    private readonly Panel _retentionGridCard = new();
+    private readonly Panel _retentionFooterDivider = new();
     private readonly Label _retentionStatus = new();
-    private CrmInsightsDto? _insights;
-    private string _selectedInsightMetric = CrmInsightKeys.NewCustomers;
     private List<RetentionActionDto> _retentionActions = [];
     private List<RetentionCustomerDto> _retentionCustomers = [];
-    private readonly Dictionary<string, StatTile> _insightTiles = [];
-    private readonly List<InsightChart> _insightCharts = [];
+    private Control[] _retentionPageControls = [];
 
     private readonly List<OwnerBranchOption> _ownerBranches = [];
 
@@ -124,6 +154,15 @@ public sealed partial class TenantOwnerManagerForm
         DateTime DueDateUtc,
         string Status);
 
+    private sealed record InsightRecordRow(
+        string Reference,
+        string Customer,
+        string Status,
+        DateTime? Date,
+        string Amount,
+        int? Quantity,
+        string Detail);
+
     private sealed record ApprovalGridRow(
         Guid Id,
         bool IsSaleChange,
@@ -136,15 +175,36 @@ public sealed partial class TenantOwnerManagerForm
         string Amount,
         string Status);
 
+    private enum InsightsMode
+    {
+        Insights,
+        Charts
+    }
+
+    private enum InsightsLoadState
+    {
+        NotLoaded,
+        Loading,
+        Loaded,
+        Failed
+    }
+
     private static class CrmInsightKeys
     {
         public const string NewCustomers = "new-customers";
+        public const string ActiveCustomers = "active-customers";
         public const string FirstTime = "first-time";
         public const string Frequency = "purchase-frequency";
+        public const string Recency = "purchase-recency";
         public const string Groups = "customer-groups";
         public const string Loyalty = "loyalty-points";
         public const string Interactions = "interactions";
         public const string Sales = "sales";
+        public const string AverageSpend = "average-spend";
+        public const string RepeatCustomers = "repeat-customers";
+        public const string PointsEarned = "points-earned";
+        public const string PointsRedeemed = "points-redeemed";
+        public const string OpenInteractions = "open-interactions";
     }
 
     // ---- Page construction ----
@@ -406,7 +466,8 @@ public sealed partial class TenantOwnerManagerForm
 
     private void BuildCompanyPerformancePage(int contentWidth)
     {
-        const int rowHeight = 82;
+        const int filterHeight = 68;
+        const int kpiHeight = 104;
         var top = HeaderHeight;
         var controls = new List<Control>();
 
@@ -416,71 +477,134 @@ public sealed partial class TenantOwnerManagerForm
         _companyBranch.Items.Add(new OwnerBranchOption(null, "All branches"));
         _companyBranch.SelectedIndex = 0;
 
-        controls.AddRange(MakeField("From date", _companyFrom, new Point(ContentLeft, top), 230));
-        controls.AddRange(MakeField("To date", _companyTo, new Point(ContentLeft + 250, top), 230));
-        controls.AddRange(MakeField("Branch", _companyBranch, new Point(ContentLeft + 500, top), 180));
-
-        _loadCompanyPerformance.Location = new Point(ContentLeft + 700, top + 22);
-        _loadCompanyPerformance.Size = new Size(150, ButtonHeight);
-        _loadCompanyPerformance.Click += async (_, _) => await LoadCompanyPerformanceAsync();
-        controls.Add(_loadCompanyPerformance);
-
-        var tiles = new[] { _companyGross, _companyNet, _companyRefunds, _companyVoids };
-        for (var i = 0; i < tiles.Length; i++)
+        // The date range, branch filter and report action share one row that grows with the
+        // window: two equal date fields, the branch selector, then the action on the same line.
+        var filters = new TableLayoutPanel
         {
-            tiles[i].Location = new Point(ContentLeft + i * 208, top + rowHeight + 10);
-            tiles[i].Size = new Size(188, 88);
-            controls.Add(tiles[i]);
+            Location = new Point(ContentLeft, top),
+            Size = new Size(contentWidth, filterHeight),
+            ColumnCount = 4,
+            RowCount = 2,
+            BackColor = Palette.BackgroundSecondary.Color,
+            Padding = Padding.Empty,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+        };
+        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
+        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
+        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
+        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 22));
+        filters.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+        filters.RowStyles.Add(new RowStyle(SizeType.Absolute, ButtonHeight + 2));
+
+        AddFilterCell(filters, 0, "From date", _companyFrom, 14);
+        AddFilterCell(filters, 1, "To date", _companyTo, 14);
+        AddFilterCell(filters, 2, "Branch", _companyBranch, 14);
+
+        // A report belongs to the filters it was loaded with, so changing the branch clears it
+        // instead of leaving figures on screen that no longer match the selector.
+        _companyBranch.SelectedIndexChanged += (_, _) =>
+            ClearCompanyReport("Branch changed · load the report to apply it.");
+
+        _loadCompanyPerformance.Dock = DockStyle.Fill;
+        _loadCompanyPerformance.Margin = Padding.Empty;
+        _loadCompanyPerformance.Click += async (_, _) => await LoadCompanyPerformanceAsync();
+        filters.Controls.Add(_loadCompanyPerformance, 3, 1);
+        controls.Add(filters);
+
+        // Four equal KPI cards across the whole content width. Each card selects the metric the
+        // branch comparison shows.
+        _companyTiles[CompanyPerformanceMetric.GrossSales] = _companyGross;
+        _companyTiles[CompanyPerformanceMetric.NetSales] = _companyNet;
+        _companyTiles[CompanyPerformanceMetric.Refunds] = _companyRefunds;
+        _companyTiles[CompanyPerformanceMetric.Voids] = _companyVoids;
+
+        var kpis = new TableLayoutPanel
+        {
+            Location = new Point(ContentLeft, top + filterHeight + 14),
+            Size = new Size(contentWidth, kpiHeight),
+            ColumnCount = _companyTiles.Count,
+            RowCount = 1,
+            BackColor = Palette.BackgroundSecondary.Color,
+            Padding = Padding.Empty,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+        };
+        kpis.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var cards = _companyTiles.OrderBy(pair => (int)pair.Key).ToArray();
+        for (var i = 0; i < cards.Length; i++)
+        {
+            kpis.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / cards.Length));
+            var card = cards[i].Value;
+            card.Dock = DockStyle.Fill;
+            card.Margin = new Padding(
+                i == 0 ? 0 : 6, 0, i == cards.Length - 1 ? 0 : 6, 0);
+            kpis.Controls.Add(card, i, 0);
         }
 
+        _companyGross.Detail = "before discounts";
+        _companyNet.Detail = "after discounts and refunds";
+
+        foreach (var pair in _companyTiles)
+        {
+            var metric = pair.Key;
+            pair.Value.SelectedChanged += (_, _) =>
+            {
+                if (pair.Value.Selected && !_companyMetricSyncing)
+                    SelectCompanyMetric(metric);
+            };
+        }
+
+        controls.Add(kpis);
+
+        var headingTop = top + filterHeight + 14 + kpiHeight + 18;
+        _companyComparisonHeading.Text = "BRANCH COMPARISON";
+        _companyComparisonHeading.Font = SectionFont;
+        _companyComparisonHeading.ForeColor = Palette.TextPrimary.Color;
+        _companyComparisonHeading.BackColor = Color.Transparent;
+        _companyComparisonHeading.AutoSize = false;
+        _companyComparisonHeading.TextAlign = ContentAlignment.MiddleLeft;
+        _companyComparisonHeading.Location = new Point(ContentLeft, headingTop);
+        _companyComparisonHeading.Size = new Size(contentWidth - 160, 26);
+        _companyComparisonHeading.Anchor =
+            AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        controls.Add(_companyComparisonHeading);
+
+        _companyViewRecords.Location = new Point(FormWidth - SideMargin - 140, headingTop - 4);
+        _companyViewRecords.Size = new Size(140, 34);
+        _companyViewRecords.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _companyViewRecords.Enabled = false;
+        _companyViewRecords.Click += (_, _) => OpenCompanyRecords();
+        controls.Add(_companyViewRecords);
+
         StyleGrid(_companyBranchGrid);
-        AddGridColumn(_companyBranchGrid, nameof(CompanyPerformanceBranchDto.BranchName), "Branch", DataGridViewAutoSizeColumnMode.Fill, 160, 120);
-        AddGridColumn(_companyBranchGrid, nameof(CompanyPerformanceBranchDto.SaleCount), "Sales", DataGridViewAutoSizeColumnMode.Fill, 60, 60);
-        AddGridColumn(_companyBranchGrid, nameof(CompanyPerformanceBranchDto.GrossSales), "Gross", DataGridViewAutoSizeColumnMode.Fill, 100, 90, format: "N2");
-        AddGridColumn(_companyBranchGrid, nameof(CompanyPerformanceBranchDto.RefundAmount), "Refunds", DataGridViewAutoSizeColumnMode.Fill, 90, 80, format: "N2");
-        AddGridColumn(_companyBranchGrid, nameof(CompanyPerformanceBranchDto.NetSales), "Net", DataGridViewAutoSizeColumnMode.Fill, 100, 90, format: "N2");
-        AddGridColumn(_companyBranchGrid, nameof(CompanyPerformanceBranchDto.VoidCount), "Voids", DataGridViewAutoSizeColumnMode.Fill, 60, 60);
-        AddGridColumn(_companyBranchGrid, nameof(CompanyPerformanceBranchDto.UnitsSold), "Units", DataGridViewAutoSizeColumnMode.Fill, 60, 60);
         _companyBranchGrid.Dock = DockStyle.Fill;
         _companyBranchGrid.DataBindingComplete += (_, _) => ClearGridSelection(_companyBranchGrid);
+        _companyBranchGrid.SelectionChanged += (_, _) => UpdateCompanyRecordAction();
+        _companyBranchGrid.CellDoubleClick += (_, e) =>
+        {
+            if (e.RowIndex >= 0)
+                OpenCompanyRecords();
+        };
 
-        _companyBranchGridCard.Location = new Point(ContentLeft, top + rowHeight + 112);
-        _companyBranchGridCard.Size = new Size(contentWidth, 172);
+        _companyComparisonEmpty.Text =
+            "Load a report, then choose a KPI card to compare branches. " +
+            "Select a branch row to view its source records.";
+        _companyComparisonEmpty.Font = SubtitleFont;
+        _companyComparisonEmpty.ForeColor = Palette.TextSecondary.Color;
+        _companyComparisonEmpty.BackColor = Palette.BackgroundSecondary.Color;
+        _companyComparisonEmpty.AutoSize = false;
+        _companyComparisonEmpty.TextAlign = ContentAlignment.MiddleCenter;
+        _companyComparisonEmpty.Padding = new Padding(16);
+        _companyComparisonEmpty.Dock = DockStyle.Fill;
+
+        var gridTop = headingTop + 32;
+        _companyBranchGridCard.Location = new Point(ContentLeft, gridTop);
+        _companyBranchGridCard.Size = new Size(contentWidth, FormHeight - gridTop - 54);
+        _companyBranchGridCard.Anchor =
+            AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         _companyBranchGridCard.BackColor = Palette.BackgroundSecondary.Color;
         _companyBranchGridCard.Controls.Add(_companyBranchGrid);
+        _companyBranchGridCard.Controls.Add(_companyComparisonEmpty);
         controls.Add(_companyBranchGridCard);
-
-        var detailTitle = new Label
-        {
-            Text = "Supporting records · completed sales, refunds and voids",
-            Font = SectionFont,
-            ForeColor = Palette.TextPrimary.Color,
-            BackColor = Color.Transparent,
-            AutoSize = false,
-            Location = new Point(ContentLeft, top + rowHeight + 294),
-            Size = new Size(contentWidth, 24)
-        };
-        controls.Add(detailTitle);
-
-        StyleGrid(_companyDetailGrid);
-        AddGridColumn(_companyDetailGrid, nameof(BranchManagerDetailRowDto.Metric), "Metric", DataGridViewAutoSizeColumnMode.Fill, 90, 80);
-        AddGridColumn(_companyDetailGrid, nameof(BranchManagerDetailRowDto.Reference), "Reference", DataGridViewAutoSizeColumnMode.Fill, 110, 90);
-        AddGridColumn(_companyDetailGrid, nameof(BranchManagerDetailRowDto.Label), "Record", DataGridViewAutoSizeColumnMode.Fill, 150, 110, wrap: true);
-        AddGridColumn(_companyDetailGrid, nameof(BranchManagerDetailRowDto.Status), "Status", DataGridViewAutoSizeColumnMode.Fill, 90, 80);
-        AddGridColumn(_companyDetailGrid, nameof(BranchManagerDetailRowDto.OccurredAtUtc), "Date", DataGridViewAutoSizeColumnMode.Fill, 110, 90, format: "d MMM yyyy");
-        AddGridColumn(_companyDetailGrid, nameof(BranchManagerDetailRowDto.Amount), "Amount", DataGridViewAutoSizeColumnMode.Fill, 90, 80, format: "N2");
-        AddGridColumn(_companyDetailGrid, nameof(BranchManagerDetailRowDto.Quantity), "Qty", DataGridViewAutoSizeColumnMode.Fill, 60, 60);
-        AddGridColumn(_companyDetailGrid, nameof(BranchManagerDetailRowDto.Detail), "Detail", DataGridViewAutoSizeColumnMode.Fill, 220, 150, wrap: true);
-        _companyDetailGrid.Dock = DockStyle.Fill;
-        _companyDetailGrid.DataBindingComplete += (_, _) => ClearGridSelection(_companyDetailGrid);
-
-        _companyDetailGridCard.Location = new Point(ContentLeft, top + rowHeight + 322);
-        _companyDetailGridCard.Size = new Size(contentWidth,
-            FormHeight - (top + rowHeight + 322) - 58);
-        _companyDetailGridCard.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-        _companyDetailGridCard.BackColor = Palette.BackgroundSecondary.Color;
-        _companyDetailGridCard.Controls.Add(_companyDetailGrid);
-        controls.Add(_companyDetailGridCard);
 
         StyleHint(_companyPerformanceStatus, new Point(ContentLeft + 4, FormHeight - 46),
             new Size(contentWidth - 8, 22));
@@ -489,194 +613,499 @@ public sealed partial class TenantOwnerManagerForm
         _performancePageControls = [.. _performancePageControls, .. controls];
     }
 
+    /// <summary>One label above its rounded field, both filling their column of the filter row.</summary>
+    private static void AddFilterCell(
+        TableLayoutPanel table,
+        int column,
+        string label,
+        Control input,
+        int rightGap,
+        int labelRow = 0,
+        int inputRow = 1)
+    {
+        var caption = MakeFieldLabel(label, Point.Empty);
+        caption.AutoSize = false;
+        caption.Dock = DockStyle.Fill;
+        caption.TextAlign = ContentAlignment.MiddleLeft;
+        caption.Margin = new Padding(0, 0, rightGap, 0);
+        table.Controls.Add(caption, column, labelRow);
+
+        table.Controls.Add(new FieldFrame(input)
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, rightGap, 0)
+        }, column, inputRow);
+    }
+
     private void BuildInsightsPage(int contentWidth)
     {
+        var insightControls = new List<Control>();
+
         _insightsScroll.Location = new Point(ContentLeft, HeaderHeight);
         _insightsScroll.Size = new Size(contentWidth, FormHeight - HeaderHeight - 12);
-        _insightsScroll.BackColor = Palette.BackgroundSecondary.Color;
-        _insightsScroll.AutoScroll = true;
+        _insightsScroll.BackColor = Color.White;
+        _insightsScroll.AutoScroll = false;
+        _insightsScroll.AutoScrollMargin = Size.Empty;
+        _insightsScroll.HorizontalScroll.Enabled = false;
+        _insightsScroll.HorizontalScroll.Visible = false;
         _insightsScroll.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+        _insightsScroll.Resize += (_, _) => ArrangeInsightsPage();
+        _insightsScroll.Scroll += (_, _) => UpdateChartsScrollGutter();
+        _chartsScrollGutter.BackColor = Color.White;
+        _chartsScrollGutter.Visible = false;
+        _chartsScrollGutter.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Right;
+        _chartsScrollGutter.ScrollRequested += (_, offset) =>
+        {
+            _insightsScroll.AutoScrollPosition = new Point(0, offset);
+            UpdateChartsScrollGutter();
+        };
 
-        var top = 0;
+        _chartsCanvas.BackColor = Color.White;
+        _chartsCanvas.Location = Point.Empty;
+        _chartsCanvas.Visible = false;
+
+        // The switch sits in the page header, top right, and never scrolls away with the report.
+        _insightsViewSwitch.SetItems("Insights", "Charts");
+        _insightsViewSwitch.SelectedIndex = 0;
+        _insightsViewSwitch.AccessibleName = "Choose Insights or Charts";
+        _insightsViewSwitch.Location = new Point(FormWidth - SideMargin - 220, 24);
+        _insightsViewSwitch.Size = new Size(220, 36);
+        _insightsViewSwitch.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _insightsViewSwitch.SelectedIndexChanged += (_, _) =>
+            SetInsightsMode(_insightsViewSwitch.SelectedIndex == 0
+                ? InsightsMode.Insights
+                : InsightsMode.Charts);
+
         _insightsFrom.Value = DateTime.Today.AddDays(-89);
         _insightsTo.Value = DateTime.Today;
         _insightsBranch.Items.Add(new OwnerBranchOption(null, "All branches"));
         _insightsBranch.SelectedIndex = 0;
-
-        var headerControls = new List<Control>();
-        headerControls.AddRange(MakeField("From date", _insightsFrom, new Point(0, top), 220));
-        headerControls.AddRange(MakeField("To date", _insightsTo, new Point(240, top), 220));
-        headerControls.AddRange(MakeField("Branch", _insightsBranch, new Point(480, top), 190));
-
-        _loadInsights.Location = new Point(690, top + 22);
-        _loadInsights.Size = new Size(130, ButtonHeight);
+        _insightsBranch.SelectedIndexChanged += (_, _) =>
+        {
+            if (_insights is not null)
+                RefreshInsightsStatus();
+        };
         _loadInsights.Click += async (_, _) => await LoadInsightsAsync();
-        headerControls.Add(_loadInsights);
-        top += 82;
 
-        var kpiKeys = new[]
+        _insightsFilters.BackColor = Color.White;
+        _insightsFilters.Padding = Padding.Empty;
+        _insightsFilters.Location = new Point(ContentLeft, HeaderHeight);
+        _insightsFilters.Size = new Size(contentWidth, InsightsFiltersHeight);
+        _insightsFilters.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        insightControls.Add(_insightsFilters);
+
+        // Eight KPI cards; each one opens the records behind its own number. The business rules
+        // behind each figure live in the report description shown in that modal, so the cards
+        // themselves stay clean: one clear label and one prominent value.
+        var kpiKeys = new (string Key, string Label)[]
         {
-            ("new-customers", "New customers"),
-            ("active-customers", "Active customers"),
-            ("sales", "Net customer sales"),
-            ("average-spend", "Average spend"),
-            ("repeat-customers", "Repeat customers"),
-            ("points-earned", "Points earned"),
-            ("points-redeemed", "Points redeemed"),
-            ("open-interactions", "Open interactions")
+            (CrmInsightKeys.NewCustomers, "New customers"),
+            (CrmInsightKeys.ActiveCustomers, "Active customers"),
+            (CrmInsightKeys.Sales, "Net customer sales"),
+            (CrmInsightKeys.AverageSpend, "Average spend"),
+            (CrmInsightKeys.RepeatCustomers, "Repeat customers"),
+            (CrmInsightKeys.PointsEarned, "Points earned"),
+            (CrmInsightKeys.PointsRedeemed, "Points redeemed"),
+            (CrmInsightKeys.OpenInteractions, "Open interactions")
         };
-        for (var i = 0; i < kpiKeys.Length; i++)
+        foreach (var kpi in kpiKeys)
         {
-            var tile = new StatTile(kpiKeys[i].Item2)
+            var tile = new StatTile(kpi.Label);
+            tile.Click += (_, _) =>
             {
-                Location = new Point(i % 4 * 208, top + i / 4 * 88),
-                Size = new Size(188, 80)
+                SelectInsightCard(kpi.Key);
+                ShowInsightRecords(kpi.Key);
             };
-            var key = kpiKeys[i].Item1;
-            tile.Cursor = Cursors.Hand;
-            tile.Click += (_, _) => SelectInsightMetric(key);
-            _insightTiles[key] = tile;
-            headerControls.Add(tile);
+            _insightTiles[kpi.Key] = tile;
+            _insightTileOrder.Add((kpi.Key, tile));
+            insightControls.Add(tile);
         }
 
-        top += 190;
-        var chartTitle = new Label
-        {
-            Text = "CRM graphs · select a graph to inspect its records",
-            Font = SectionFont,
-            ForeColor = Palette.TextPrimary.Color,
-            BackColor = Color.Transparent,
-            AutoSize = false,
-            Location = new Point(0, top),
-            Size = new Size(820, 24)
-        };
-        headerControls.Add(chartTitle);
-        top += 30;
+        StyleHint(_insightsStatus,
+            new Point(ContentLeft, HeaderHeight + InsightsFiltersHeight + 14),
+            new Size(contentWidth, 30));
+        _insightsStatus.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        insightControls.Add(_insightsStatus);
+        _insightsContentControls = [.. insightControls];
 
-        for (var i = 0; i < 6; i++)
+        // Charts get their own roomy canvas. A long, vertically scrolling view keeps every label,
+        // legend and value readable instead of squeezing six charts into the KPI page.
+        _chartsScope.Font = SubtitleFont;
+        _chartsScope.ForeColor = Palette.TextSecondary.Color;
+        _chartsScope.BackColor = Color.Transparent;
+        _chartsScope.AutoSize = false;
+        _chartsScope.TextAlign = ContentAlignment.MiddleLeft;
+        _chartsCanvas.Controls.Add(_chartsScope);
+
+        AddChartGroupHeading(_acquisitionHeading, _acquisitionCaption,
+            "Acquisition and return", "Are new profiles turning into repeat buyers?");
+        AddChartGroupHeading(_behaviourHeading, _behaviourCaption,
+            "Buying behaviour", "How often customers buy, how recently, and which groups spend.");
+        AddChartGroupHeading(_loyaltyHeading, _loyaltyCaption,
+            "Loyalty and service", "Reward activity and what customers tell you.");
+
+        for (var i = 0; i < InsightChartOrder.Length; i++)
         {
-            var chart = new InsightChart
+            var chart = new InsightChart();
+            chart.ChartSelected += (_, key) =>
             {
-                Location = new Point(i % 3 * 276, top + i / 3 * 190),
-                Size = new Size(264, 180)
+                SelectInsightCard(key);
+                ShowInsightRecords(key);
             };
-            chart.ChartSelected += (_, key) => SelectInsightMetric(key);
             _insightCharts.Add(chart);
-            headerControls.Add(chart);
+            _chartsCanvas.Controls.Add(chart);
         }
 
-        top += 390;
-        var detailTitle = new Label
-        {
-            Text = "Underlying records",
-            Font = SectionFont,
-            ForeColor = Palette.TextPrimary.Color,
-            BackColor = Color.Transparent,
-            AutoSize = false,
-            Location = new Point(0, top),
-            Size = new Size(500, 24)
-        };
-        var detailCaption = new Label
-        {
-            Text = "New customer profiles",
-            Font = SubtitleFont,
-            ForeColor = Palette.TextSecondary.Color,
-            BackColor = Color.Transparent,
-            AutoSize = false,
-            TextAlign = ContentAlignment.MiddleRight,
-            Location = new Point(500, top),
-            Size = new Size(320, 24)
-        };
-        _insightMetricCaption = detailCaption;
-        headerControls.AddRange([detailTitle, detailCaption]);
+        StyleHint(_chartsStatus, Point.Empty, new Size(400, 30));
+        _chartsStatus.Anchor = AnchorStyles.None;
+        _chartsCanvas.Controls.Add(_chartsStatus);
 
-        StyleGrid(_insightsDetailGrid);
-        AddGridColumn(_insightsDetailGrid, nameof(CrmInsightDetailDto.Reference), "Reference", DataGridViewAutoSizeColumnMode.Fill, 90, 80);
-        AddGridColumn(_insightsDetailGrid, nameof(CrmInsightDetailDto.Label), "Customer / record", DataGridViewAutoSizeColumnMode.Fill, 160, 120, wrap: true);
-        AddGridColumn(_insightsDetailGrid, nameof(CrmInsightDetailDto.Status), "Status", DataGridViewAutoSizeColumnMode.Fill, 110, 90);
-        AddGridColumn(_insightsDetailGrid, nameof(CrmInsightDetailDto.OccurredAtUtc), "Date", DataGridViewAutoSizeColumnMode.Fill, 100, 90, format: "d MMM yyyy");
-        AddGridColumn(_insightsDetailGrid, nameof(CrmInsightDetailDto.Amount), "Amount", DataGridViewAutoSizeColumnMode.Fill, 90, 80, format: "N2");
-        AddGridColumn(_insightsDetailGrid, nameof(CrmInsightDetailDto.Quantity), "Qty / points", DataGridViewAutoSizeColumnMode.Fill, 80, 70);
-        AddGridColumn(_insightsDetailGrid, nameof(CrmInsightDetailDto.Detail), "Detail", DataGridViewAutoSizeColumnMode.Fill, 240, 160, wrap: true);
-        _insightsDetailGrid.Location = new Point(0, top + 30);
-        _insightsDetailGrid.Size = new Size(820, 200);
-        _insightsDetailGrid.DataBindingComplete += (_, _) => ClearGridSelection(_insightsDetailGrid);
-        headerControls.Add(_insightsDetailGrid);
+        _insightsScroll.Controls.Add(_chartsCanvas);
+        _insightsPageControls = [
+            .. _insightsContentControls, _insightsScroll, _chartsScrollGutter, _insightsViewSwitch
+        ];
+        SetInsightsMode(InsightsMode.Insights);
+    }
 
-        top += 248;
-        var divider = new Panel
-        {
-            BackColor = BrandTints.iceBlue.Color,
-            Location = new Point(0, top),
-            Size = new Size(820, 1)
-        };
-        headerControls.Add(divider);
-        top += 14;
+    /// <summary>A group title and its one-line explanation, sitting above its charts.</summary>
+    private void AddChartGroupHeading(
+        Label heading, Label caption, string title, string detail)
+    {
+        heading.Text = title;
+        heading.Font = SectionFont;
+        heading.ForeColor = Palette.TextPrimary.Color;
+        heading.BackColor = Color.Transparent;
+        heading.AutoSize = false;
+        heading.TextAlign = ContentAlignment.MiddleLeft;
 
-        var retentionTitle = new Label
-        {
-            Text = "Retention actions · saved plans and their progress",
-            Font = SectionFont,
-            ForeColor = Palette.TextPrimary.Color,
-            BackColor = Color.Transparent,
-            AutoSize = false,
-            Location = new Point(0, top),
-            Size = new Size(820, 24)
-        };
-        headerControls.Add(retentionTitle);
-        top += 30;
+        caption.Text = detail;
+        caption.Font = SubtitleFont;
+        caption.ForeColor = Palette.TextSecondary.Color;
+        caption.BackColor = Color.Transparent;
+        caption.AutoSize = false;
+        caption.TextAlign = ContentAlignment.TopLeft;
+
+        _chartsCanvas.Controls.AddRange([heading, caption]);
+    }
+
+    /// <summary>
+    /// The retention page: saved follow-up plans only. It shares the retention table and dialogs
+    /// with the CRM page, but has no charts, so plans are managed in one clear place.
+    /// </summary>
+    private void BuildRetentionPage(int contentWidth)
+    {
+        var controls = new List<Control>();
+
+        _retentionHeading.Text = "SAVED FOLLOW-UP PLANS";
+        _retentionHeading.Font = SectionFont;
+        _retentionHeading.ForeColor = Palette.TextPrimary.Color;
+        _retentionHeading.BackColor = Color.Transparent;
+        _retentionHeading.AutoSize = false;
+        _retentionHeading.TextAlign = ContentAlignment.MiddleLeft;
+        _retentionHeading.Location = new Point(ContentLeft, HeaderHeight);
+        _retentionHeading.Size = new Size(contentWidth, 24);
+        _retentionHeading.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        controls.Add(_retentionHeading);
+
+        _retentionCaption.Text =
+            "Retention actions are manually recorded follow-up plans built from a CRM insight. " +
+            "Creating a plan does not message customers or grant rewards.";
+        _retentionCaption.Font = SubtitleFont;
+        _retentionCaption.ForeColor = Palette.TextSecondary.Color;
+        _retentionCaption.BackColor = Color.Transparent;
+        _retentionCaption.AutoSize = false;
+        _retentionCaption.TextAlign = ContentAlignment.TopLeft;
+        _retentionCaption.Location = new Point(ContentLeft, HeaderHeight + 26);
+        _retentionCaption.Size = new Size(contentWidth, 36);
+        _retentionCaption.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        controls.Add(_retentionCaption);
 
         StyleGrid(_retentionGrid);
-        AddGridColumn(_retentionGrid, nameof(RetentionGridRow.Name), "Action", DataGridViewAutoSizeColumnMode.Fill, 200, 150, wrap: true);
-        AddGridColumn(_retentionGrid, nameof(RetentionGridRow.TargetSegment), "Segment", DataGridViewAutoSizeColumnMode.Fill, 160, 120, wrap: true);
-        AddGridColumn(_retentionGrid, nameof(RetentionGridRow.ScopeLabel), "Scope", DataGridViewAutoSizeColumnMode.Fill, 110, 90, wrap: true);
-        AddGridColumn(_retentionGrid, nameof(RetentionGridRow.ResponsibleTeam), "Responsible", DataGridViewAutoSizeColumnMode.Fill, 150, 110, wrap: true);
-        AddGridColumn(_retentionGrid, nameof(RetentionGridRow.DueDateUtc), "Due", DataGridViewAutoSizeColumnMode.Fill, 100, 90, format: "d MMM yyyy");
+        AddGridColumn(_retentionGrid, nameof(RetentionGridRow.Name), "Action", DataGridViewAutoSizeColumnMode.Fill, 190, 140, wrap: true);
+        AddGridColumn(_retentionGrid, nameof(RetentionGridRow.TargetSegment), "Segment", DataGridViewAutoSizeColumnMode.Fill, 150, 110, wrap: true);
+        AddGridColumn(_retentionGrid, nameof(RetentionGridRow.ScopeLabel), "Scope", DataGridViewAutoSizeColumnMode.Fill, 100, 90, wrap: true);
+        AddGridColumn(_retentionGrid, nameof(RetentionGridRow.ResponsibleTeam), "Responsible", DataGridViewAutoSizeColumnMode.Fill, 130, 100, wrap: true);
+        AddGridColumn(_retentionGrid, nameof(RetentionGridRow.DueDateUtc), "Due", DataGridViewAutoSizeColumnMode.Fill, 110, 100, format: "d MMM yyyy");
         AddGridColumn(_retentionGrid, nameof(RetentionGridRow.Status), "Status", DataGridViewAutoSizeColumnMode.Fill, 100, 90);
-        _retentionGrid.Location = new Point(0, top);
-        _retentionGrid.Size = new Size(820, 190);
+        _retentionGrid.Dock = DockStyle.Fill;
         _retentionGrid.DataBindingComplete += (_, _) => ClearGridSelection(_retentionGrid);
         _retentionGrid.SelectionChanged += (_, _) => UpdateRetentionButtons();
         _retentionGrid.CellDoubleClick += async (_, _) => await EditSelectedRetentionAsync();
-        headerControls.Add(_retentionGrid);
 
-        top += 200;
-        _newRetentionAction.Location = new Point(0, top);
-        _newRetentionAction.Size = new Size(180, ButtonHeight);
-        _newRetentionAction.Click += async (_, _) => await CreateRetentionActionAsync();
-        headerControls.Add(_newRetentionAction);
+        _retentionGridCard.Location = new Point(ContentLeft, HeaderHeight + 70);
+        _retentionGridCard.Size = new Size(contentWidth, FormHeight - HeaderHeight - 70 - 128);
+        _retentionGridCard.BackColor = Palette.BackgroundSecondary.Color;
+        _retentionGridCard.Anchor =
+            AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+        _retentionGridCard.Controls.Add(_retentionGrid);
+        controls.Add(_retentionGridCard);
 
-        _editRetentionAction.Location = new Point(192, top);
-        _editRetentionAction.Size = new Size(120, ButtonHeight);
+        _retentionFooterDivider.BackColor = BrandTints.iceBlue.Color;
+        _retentionFooterDivider.Location = new Point(ContentLeft, FormHeight - 120);
+        _retentionFooterDivider.Size = new Size(contentWidth, 1);
+        _retentionFooterDivider.Anchor =
+            AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+        controls.Add(_retentionFooterDivider);
+
+        // The plans and their actions read as one list: the buttons sit on the right edge of the
+        // footer, in workflow order, with the same spacing as the other owner pages.
+        const int gap = 8;
+        var newLeft = FormWidth - SideMargin - 180;
+        var statusLeft = newLeft - gap - 150;
+        var editLeft = statusLeft - gap - 110;
+        var refreshLeft = editLeft - gap - 150;
+
+        _retentionRefresh.Size = new Size(150, ButtonHeight);
+        _retentionRefresh.Location = new Point(refreshLeft, FormHeight - 102);
+        _retentionRefresh.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+        _retentionRefresh.Click += async (_, _) => await RefreshRetentionAsync();
+        controls.Add(_retentionRefresh);
+
+        _editRetentionAction.Size = new Size(110, ButtonHeight);
+        _editRetentionAction.Location = new Point(editLeft, FormHeight - 102);
+        _editRetentionAction.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         _editRetentionAction.Enabled = false;
         _editRetentionAction.Click += async (_, _) => await EditSelectedRetentionAsync();
-        headerControls.Add(_editRetentionAction);
+        controls.Add(_editRetentionAction);
 
-        _changeRetentionStatus.Location = new Point(324, top);
         _changeRetentionStatus.Size = new Size(150, ButtonHeight);
+        _changeRetentionStatus.Location = new Point(statusLeft, FormHeight - 102);
+        _changeRetentionStatus.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         _changeRetentionStatus.Enabled = false;
         _changeRetentionStatus.Click += async (_, _) => await ChangeSelectedRetentionStatusAsync();
-        headerControls.Add(_changeRetentionStatus);
+        controls.Add(_changeRetentionStatus);
 
-        _retentionRefresh.Location = new Point(486, top);
-        _retentionRefresh.Size = new Size(150, ButtonHeight);
-        _retentionRefresh.Click += async (_, _) => await RefreshRetentionAsync();
-        headerControls.Add(_retentionRefresh);
+        _newRetentionAction.Size = new Size(180, ButtonHeight);
+        _newRetentionAction.Location = new Point(newLeft, FormHeight - 102);
+        _newRetentionAction.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+        _newRetentionAction.Click += async (_, _) => await CreateRetentionActionAsync();
+        controls.Add(_newRetentionAction);
 
-        top += ButtonHeight + 10;
-        StyleHint(_retentionStatus, new Point(0, top), new Size(820, 44));
-        headerControls.Add(_retentionStatus);
+        StyleHint(_retentionStatus, new Point(ContentLeft + 4, FormHeight - 52),
+            new Size(contentWidth - 8, 24));
+        _retentionStatus.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+        controls.Add(_retentionStatus);
 
-        top += 52;
-        StyleHint(_insightsStatus, new Point(0, top), new Size(820, 22));
-        headerControls.Add(_insightsStatus);
-
-        _insightsScroll.AutoScrollMinSize = new Size(820, top + 30);
-        _insightsScroll.Controls.AddRange([.. headerControls]);
-        _insightsPageControls = [_insightsScroll];
+        _retentionPageControls = [.. controls];
     }
 
-    private Label? _insightMetricCaption;
+    /// <summary>The six CRM graphs, arranged in acquisition, buying behaviour, and service order.</summary>
+    private static readonly string[] InsightChartOrder =
+    [
+        CrmInsightKeys.NewCustomers,
+        CrmInsightKeys.FirstTime,
+        CrmInsightKeys.Frequency,
+        CrmInsightKeys.Recency,
+        CrmInsightKeys.Loyalty,
+        CrmInsightKeys.Interactions
+    ];
+
+    // Filter row metrics at 96 DPI: a caption line, then a field line tall enough for the rounded
+    // frame and its 10pt text at any scaling, which is why it is roomier than ButtonHeight.
+    // Match the Business Performance filter row exactly: a 22px label row and a 44px
+    // field/button row inside a 68px container.
+    private const int InsightsLabelRowHeight = 22;
+    private const int InsightsFieldRowHeight = ButtonHeight + 2;
+    private const int InsightsFiltersHeight = 68;
+    private const int InsightsFiltersNarrowHeight =
+        InsightsLabelRowHeight * 2 + InsightsFieldRowHeight * 2 + 12;
+
+    /// <summary>
+    /// Lays out whichever view is active. Both canvases keep the same content width, reserve a
+    /// vertical scrollbar gutter, and wrap the KPI cards as the window narrows. The charts use a
+    /// single full-width column so every axis and value has room.
+    /// </summary>
+    private void ArrangeInsightsPage()
+    {
+        if (_insightsArranging || _insightTileOrder.Count == 0)
+            return;
+
+        // ClientSize already reflects any visible native scrollbars. Subtracting the vertical
+        // scrollbar here a second time leaves an unused strip on the right of both views.
+        // Horizontal scrolling is disabled, so always size the canvas to the real viewport.
+        // These numbers are written at 96 DPI, like every other size in this form. The fonts,
+        // the filter fields and the card painting all scale with DeviceDpi, so the spacing must
+        // scale with them too; otherwise a higher-DPI screen draws taller controls into gaps
+        // measured for 100% and the cards sit on top of the filter row.
+        var scale = DeviceDpi / 96f;
+        int S(int value) => (int)Math.Round(value * scale);
+
+        var width = Math.Max(1, _insightsScroll.ClientSize.Width);
+        var gap = S(10);
+
+        _insightsArranging = true;
+        _chartsCanvas.SuspendLayout();
+        try
+        {
+            // Leave a tiny safety inset so DPI rounding never creates a horizontal scrollbar.
+            var chartWidth = Math.Max(1, width - S(4));
+            _chartsCanvas.Width = chartWidth;
+            var viewportHeight = Math.Max(S(120), _insightsScroll.ClientSize.Height - S(2));
+            var gutterWidth = Math.Max(SystemInformation.VerticalScrollBarWidth, S(18));
+            _chartsScrollGutter.SetBounds(
+                _insightsScroll.Right - gutterWidth,
+                _insightsScroll.Top,
+                gutterWidth,
+                _insightsScroll.Height);
+
+            // ---- Insights view ----
+            var y = S(HeaderHeight);
+            var narrowFilters = width < S(780);
+            LayoutInsightsFilters(narrowFilters);
+            _insightsFilters.SetBounds(
+                S(ContentLeft), y, width,
+                S(narrowFilters ? InsightsFiltersNarrowHeight : InsightsFiltersHeight));
+
+            // Match the Business Performance page's 14px gap below its reporting controls.
+            y += _insightsFilters.Height + S(14);
+
+            var columns = width >= S(760) ? 4 : width >= S(420) ? 2 : 1;
+            var tileWidth = (width - gap * (columns - 1)) / columns;
+            var tileHeight = S(124);
+            for (var i = 0; i < _insightTileOrder.Count; i++)
+            {
+                _insightTileOrder[i].Tile.SetBounds(
+                    S(ContentLeft) + i % columns * (tileWidth + gap),
+                    y + i / columns * (tileHeight + gap),
+                    tileWidth,
+                    tileHeight);
+            }
+
+            var tileRows = (_insightTileOrder.Count + columns - 1) / columns;
+            y += tileRows * tileHeight + (tileRows - 1) * gap + S(18);
+            _insightsStatus.SetBounds(S(ContentLeft), y, width, S(30));
+            y += S(44);
+
+            // ---- Charts view ----
+            y = 0;
+            _chartsScope.SetBounds(0, y, chartWidth, S(36));
+            y += S(52);
+
+            y = ArrangeChartGroup(_acquisitionHeading, _acquisitionCaption, y, chartWidth);
+            y = ArrangeChartCards(y, chartWidth, [0], S(380));
+            y = ArrangeChartCards(y, chartWidth, [1], S(360));
+
+            y = ArrangeChartGroup(_behaviourHeading, _behaviourCaption, y, chartWidth);
+            y = ArrangeChartCards(y, chartWidth, [2], S(300));
+            y = ArrangeChartCards(y, chartWidth, [3], S(300));
+
+            y = ArrangeChartGroup(_loyaltyHeading, _loyaltyCaption, y, chartWidth);
+            y = ArrangeChartCards(y, chartWidth, [4], S(380));
+            y = ArrangeChartCards(y, chartWidth, [5], S(360));
+
+            _chartsStatus.SetBounds(0, y, chartWidth, S(30));
+            y += S(44);
+            _chartsCanvas.Height = Math.Max(y, viewportHeight);
+            if (_insightsScroll.AutoScroll)
+            {
+                _insightsScroll.AutoScrollMinSize = new Size(0, _chartsCanvas.Height);
+                _insightsScroll.HorizontalScroll.Enabled = false;
+                _insightsScroll.HorizontalScroll.Visible = false;
+            }
+            UpdateChartsScrollGutter();
+        }
+        finally
+        {
+            _chartsCanvas.ResumeLayout();
+            _insightsArranging = false;
+        }
+    }
+
+    private int ArrangeChartGroup(Label heading, Label caption, int top, int width)
+    {
+        var scale = DeviceDpi / 96f;
+        int S(int value) => (int)Math.Round(value * scale);
+
+        heading.SetBounds(0, top, width, S(26));
+        caption.SetBounds(0, top + S(30), width, S(20));
+        return top + S(62);
+    }
+
+    /// <summary>One full-width chart card, with breathing room before the next one.</summary>
+    private int ArrangeChartCards(int top, int width, int[] indexes, int height)
+    {
+        var gap = (int)Math.Round(18 * DeviceDpi / 96f);
+        var y = top;
+        foreach (var index in indexes)
+        {
+            _insightCharts[index].SetBounds(0, y, width, height);
+            y += height + gap;
+        }
+
+        return y;
+    }
+
+    private void UpdateChartsScrollGutter()
+    {
+        if (_chartsScrollGutter.IsDisposed)
+            return;
+
+        _chartsScrollGutter.UpdateScrollMetrics(
+            _insightsScroll.ClientSize.Height,
+            _chartsCanvas.Height,
+            Math.Abs(_insightsScroll.AutoScrollPosition.Y));
+    }
+
+    /// <summary>
+    /// The filter row: one line with the action on the right at the desktop size, and two
+    /// balanced columns of label/field pairs when the window is too narrow for four cells.
+    /// </summary>
+    private void LayoutInsightsFilters(bool narrow)
+    {
+        if (_insightsFiltersNarrow == narrow)
+            return;
+
+        _insightsFiltersNarrow = narrow;
+        _insightsFilters.SuspendLayout();
+        try
+        {
+            _insightsFilters.Controls.Clear();
+            _insightsFilters.ColumnStyles.Clear();
+            _insightsFilters.RowStyles.Clear();
+
+            var scale = DeviceDpi / 96f;
+            int S(int value) => (int)Math.Round(value * scale);
+
+            var columns = narrow ? 2 : 4;
+            _insightsFilters.ColumnCount = columns;
+            _insightsFilters.RowCount = narrow ? 5 : 2;
+            for (var i = 0; i < columns; i++)
+                _insightsFilters.ColumnStyles.Add(
+                    new ColumnStyle(SizeType.Percent,
+                        narrow ? 50f : i == 3 ? 22f : 26f));
+            _insightsFilters.RowStyles.Add(new RowStyle(SizeType.Absolute, S(InsightsLabelRowHeight)));
+            _insightsFilters.RowStyles.Add(new RowStyle(SizeType.Absolute, S(InsightsFieldRowHeight)));
+            if (narrow)
+            {
+                _insightsFilters.RowStyles.Add(new RowStyle(SizeType.Absolute, S(12)));
+                _insightsFilters.RowStyles.Add(new RowStyle(SizeType.Absolute, S(InsightsLabelRowHeight)));
+                _insightsFilters.RowStyles.Add(new RowStyle(SizeType.Absolute, S(InsightsFieldRowHeight)));
+            }
+
+            if (narrow)
+            {
+                AddFilterCell(_insightsFilters, 0, "From date", _insightsFrom, 8, 0, 1);
+                AddFilterCell(_insightsFilters, 1, "To date", _insightsTo, 0, 0, 1);
+                AddFilterCell(_insightsFilters, 0, "Branch", _insightsBranch, 8, 3, 4);
+                _loadInsights.Dock = DockStyle.Fill;
+                _loadInsights.Margin = Padding.Empty;
+                _insightsFilters.Controls.Add(_loadInsights, 1, 4);
+            }
+            else
+            {
+                AddFilterCell(_insightsFilters, 0, "From date", _insightsFrom, 14, 0, 1);
+                AddFilterCell(_insightsFilters, 1, "To date", _insightsTo, 14, 0, 1);
+                AddFilterCell(_insightsFilters, 2, "Branch", _insightsBranch, 14, 0, 1);
+                _loadInsights.Dock = DockStyle.Fill;
+                _loadInsights.Margin = Padding.Empty;
+                _insightsFilters.Controls.Add(_loadInsights, 3, 1);
+            }
+        }
+        finally
+        {
+            _insightsFilters.ResumeLayout();
+        }
+    }
 
     // ---- Overview ----
 
@@ -1204,30 +1633,51 @@ public sealed partial class TenantOwnerManagerForm
         }
 
         _loadCompanyPerformance.Enabled = false;
+        _companyPerformanceStatus.ForeColor = Palette.TextSecondary.Color;
         _companyPerformanceStatus.Text = "Loading company report...";
         try
         {
             var branchId = (_companyBranch.SelectedItem as OwnerBranchOption)?.Id;
             var report = await _ownerApi.GetPerformanceAsync(
                 new DateTimeOffset(from), new DateTimeOffset(toExclusive), branchId);
+            _companyReport = report;
+
             _companyGross.Value = TenantCurrencyFormatter.Format(report.GrossSales);
             _companyNet.Value = TenantCurrencyFormatter.Format(report.NetSales);
             _companyRefunds.Value = TenantCurrencyFormatter.Format(report.RefundAmount);
-            _companyVoids.Value = $"{report.VoidCount} · {TenantCurrencyFormatter.Format(report.VoidValue)}";
+            _companyVoids.Value = report.VoidCount.ToString();
+            _companyVoids.Detail = report.VoidCount == 0
+                ? "no voided sales"
+                : $"{TenantCurrencyFormatter.Format(report.VoidValue)} voided";
 
-            _companyBranchGrid.DataSource = report.Branches.ToList();
-            _companyDetailGrid.DataSource = report.Details.ToList();
-            SizeColumnsToContent(_companyBranchGrid);
-            SizeColumnsToContent(_companyDetailGrid);
+            // The first report opens on gross sales; a metric already chosen stays chosen so the
+            // table never jumps to a different definition after a reload.
+            SelectCompanyMetric(_selectedCompanyMetric ?? CompanyPerformanceMetric.GrossSales);
+
             _companyPerformanceStatus.Text =
-                $"{report.Branches.Count} branch(es) · {report.SaleCount} completed sale(s) · " +
+                $"{report.Branches.Count} branch(es) · {report.SaleCount} valid sale(s) · " +
                 $"gross {TenantCurrencyFormatter.Format(report.GrossSales)}, " +
+                $"discounts {TenantCurrencyFormatter.Format(report.Discounts)}, " +
                 $"refunds {TenantCurrencyFormatter.Format(report.RefundAmount)}, " +
-                $"net {TenantCurrencyFormatter.Format(report.NetSales)}.";
+                $"net {TenantCurrencyFormatter.Format(report.NetSales)} · voided sales excluded.";
         }
         catch (HttpRequestException exception)
         {
+            _companyReport = null;
+            _selectedCompanyMetric = null;
+            _companyMetricSyncing = true;
+            try
+            {
+                foreach (var tile in _companyTiles.Values)
+                    tile.Selected = false;
+            }
+            finally
+            {
+                _companyMetricSyncing = false;
+            }
+
             _companyPerformanceStatus.Text = "Could not load the report.";
+            BindCompanyBranches();
             MessageBox.Show(exception.Message, "Performance request failed",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
@@ -1237,7 +1687,314 @@ public sealed partial class TenantOwnerManagerForm
         }
     }
 
+    private enum CompanyPerformanceMetric
+    {
+        GrossSales,
+        NetSales,
+        Refunds,
+        Voids
+    }
+
+    private sealed record CompanyBranchMetricRow(
+        Guid BranchId,
+        string Branch,
+        string BranchCode,
+        int SaleCount,
+        decimal GrossSales,
+        decimal Discounts,
+        int RefundCount,
+        decimal RefundAmount,
+        decimal NetSales,
+        int VoidCount,
+        decimal VoidValue,
+        int UnitsSold);
+
+    private sealed record CompanyRecordRow(
+        string Record,
+        string Reference,
+        string Status,
+        DateTime? Date,
+        string Amount,
+        int? Quantity,
+        string Detail);
+
+    /// <summary>Drops a loaded report (and its selection) so nothing stale stays on screen.</summary>
+    private void ClearCompanyReport(string message)
+    {
+        if (_companyReport is null)
+            return;
+
+        _companyReport = null;
+        _selectedCompanyMetric = null;
+        _companyMetricSyncing = true;
+        try
+        {
+            foreach (var tile in _companyTiles.Values)
+                tile.Selected = false;
+        }
+        finally
+        {
+            _companyMetricSyncing = false;
+        }
+
+        _companyGross.Value = "-";
+        _companyNet.Value = "-";
+        _companyRefunds.Value = "-";
+        _companyVoids.Value = "-";
+        _companyVoids.Detail = null;
+        _companyPerformanceStatus.Text = message;
+        BindCompanyBranches();
+    }
+
+    /// <summary>Highlights one KPI card and rebinds the branch table to that metric.</summary>
+    private void SelectCompanyMetric(CompanyPerformanceMetric metric)
+    {
+        _companyMetricSyncing = true;
+        try
+        {
+            foreach (var pair in _companyTiles)
+                pair.Value.Selected = pair.Key == metric;
+        }
+        finally
+        {
+            _companyMetricSyncing = false;
+        }
+
+        _selectedCompanyMetric = metric;
+        BindCompanyBranches();
+    }
+
+    /// <summary>
+    /// One comparison table for the selected KPI. Before a report is loaded, or without a KPI,
+    /// the table is emptied and an instruction shows instead of stale rows.
+    /// </summary>
+    private void BindCompanyBranches()
+    {
+        _companyBranchGrid.DataSource = null;
+        _companyBranchGrid.Columns.Clear();
+
+        if (_companyReport is not { } report)
+        {
+            _companyComparisonHeading.Text = "BRANCH COMPARISON";
+            _companyComparisonEmpty.Text =
+                "Load a report, then choose a KPI card to compare branches. " +
+                "Select a branch row to view its source records.";
+            _companyComparisonEmpty.Visible = true;
+            _companyBranchGrid.Visible = false;
+            UpdateCompanyRecordAction();
+            return;
+        }
+
+        if (_selectedCompanyMetric is not { } metric)
+        {
+            _companyComparisonHeading.Text = "BRANCH COMPARISON";
+            _companyComparisonEmpty.Text =
+                "Select a KPI card above to compare branches on that metric.";
+            _companyComparisonEmpty.Visible = true;
+            _companyBranchGrid.Visible = false;
+            UpdateCompanyRecordAction();
+            return;
+        }
+
+        ConfigureCompanyColumns(metric);
+        var rows = report.Branches.Select(ToCompanyBranchRow).ToList();
+
+        _companyComparisonHeading.Text =
+            $"BRANCH COMPARISON · {CompanyMetricLabel(metric).ToUpperInvariant()}";
+        _companyBranchGrid.DataSource = new BindingList<CompanyBranchMetricRow>(rows);
+        SizeColumnsToContent(_companyBranchGrid);
+        _companyComparisonEmpty.Text = rows.Count == 0
+            ? "No branches match this report."
+            : string.Empty;
+        _companyComparisonEmpty.Visible = rows.Count == 0;
+        _companyBranchGrid.Visible = rows.Count > 0;
+        UpdateCompanyRecordAction();
+    }
+
+    /// <summary>The one table that changes with the selected card, so each KPI owns its columns.</summary>
+    private void ConfigureCompanyColumns(CompanyPerformanceMetric metric)
+    {
+        const DataGridViewAutoSizeColumnMode fill = DataGridViewAutoSizeColumnMode.Fill;
+        var grid = _companyBranchGrid;
+        grid.DataSource = null;
+        grid.Columns.Clear();
+
+        AddGridColumn(grid, nameof(CompanyBranchMetricRow.Branch), "Branch", fill, 200, 140, wrap: true);
+        switch (metric)
+        {
+            case CompanyPerformanceMetric.GrossSales:
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.SaleCount), "Sales", fill, 70, 60);
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.GrossSales), "Gross sales", fill, 120, 100, format: "N2");
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.Discounts), "Discounts", fill, 110, 90, format: "N2");
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.UnitsSold), "Units sold", fill, 90, 80);
+                break;
+
+            case CompanyPerformanceMetric.NetSales:
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.SaleCount), "Sales", fill, 70, 60);
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.NetSales), "Net sales", fill, 120, 100, format: "N2");
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.GrossSales), "Gross sales", fill, 110, 90, format: "N2");
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.Discounts), "Discounts", fill, 100, 90, format: "N2");
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.RefundAmount), "Refunds", fill, 100, 90, format: "N2");
+                break;
+
+            case CompanyPerformanceMetric.Refunds:
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.RefundCount), "Refund count", fill, 100, 90);
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.RefundAmount), "Refunds", fill, 120, 100, format: "N2");
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.SaleCount), "Sales", fill, 70, 60);
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.NetSales), "Net sales", fill, 120, 100, format: "N2");
+                break;
+
+            default:
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.VoidCount), "Void count", fill, 100, 90);
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.VoidValue), "Voided value", fill, 120, 100, format: "N2");
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.SaleCount), "Sales", fill, 70, 60);
+                AddGridColumn(grid, nameof(CompanyBranchMetricRow.UnitsSold), "Units sold", fill, 90, 80);
+                break;
+        }
+    }
+
+    private static string CompanyMetricLabel(CompanyPerformanceMetric metric) => metric switch
+    {
+        CompanyPerformanceMetric.GrossSales => "Gross sales",
+        CompanyPerformanceMetric.NetSales => "Net sales",
+        CompanyPerformanceMetric.Refunds => "Refunds",
+        _ => "Voids"
+    };
+
+    /// <summary>
+    /// The metric keys the branch-performance endpoint tags its detail rows with. They are part of
+    /// that endpoint's contract, so the owner page filters on the same values.
+    /// </summary>
+    private static string CompanyMetricKey(CompanyPerformanceMetric metric) => metric switch
+    {
+        CompanyPerformanceMetric.GrossSales => "sales",
+        CompanyPerformanceMetric.NetSales => "netSales",
+        CompanyPerformanceMetric.Refunds => "refunds",
+        _ => "voids"
+    };
+
+    private static CompanyBranchMetricRow ToCompanyBranchRow(CompanyPerformanceBranchDto branch) =>
+        new(
+            branch.BranchId,
+            branch.BranchName,
+            branch.BranchCode,
+            branch.SaleCount,
+            branch.GrossSales,
+            branch.Discounts,
+            branch.RefundCount,
+            branch.RefundAmount,
+            branch.NetSales,
+            branch.VoidCount,
+            branch.VoidValue,
+            branch.UnitsSold);
+
+    private CompanyBranchMetricRow? SelectedCompanyBranch() =>
+        _companyBranchGrid.CurrentRow?.DataBoundItem as CompanyBranchMetricRow;
+
+    /// <summary>The records action stays available when the report is down to a single branch.</summary>
+    private void UpdateCompanyRecordAction()
+    {
+        var available = _companyReport is { } report &&
+            (SelectedCompanyBranch() is not null || report.Branches.Count == 1);
+        _companyViewRecords.Enabled = available;
+    }
+
+    /// <summary>
+    /// Drill-down for the branch comparison: the same records that back the KPIs, narrowed to the
+    /// selected branch (and the selected metric). It replaces the old always-visible table.
+    /// </summary>
+    private void OpenCompanyRecords()
+    {
+        if (_companyReport is not { } report)
+            return;
+
+        var branch = SelectedCompanyBranch() ??
+            (report.Branches.Count == 1 ? ToCompanyBranchRow(report.Branches[0]) : null);
+        if (branch is null)
+        {
+            MessageBox.Show(this, "Select a branch row first to view its records.",
+                "Branch records");
+            return;
+        }
+
+        var metric = _selectedCompanyMetric;
+        var metricKey = metric is { } selected ? CompanyMetricKey(selected) : null;
+        var rows = report.Details
+            .Where(row => row.BranchId == branch.BranchId)
+            .Where(row => metricKey is null || string.Equals(row.Metric, metricKey, StringComparison.Ordinal))
+            .Select(row => new CompanyRecordRow(
+                CompanyRecordLabel(row.Metric),
+                row.Reference,
+                row.Status,
+                row.OccurredAtUtc,
+                row.Amount is decimal amount ? TenantCurrencyFormatter.Format(amount) : string.Empty,
+                row.Quantity is decimal quantity ? (int?)quantity : null,
+                row.Detail))
+            .ToList();
+
+        var grid = new DataGridView();
+        StyleGrid(grid);
+        AddGridColumn(grid, nameof(CompanyRecordRow.Record), "Record", DataGridViewAutoSizeColumnMode.Fill, 110, 90);
+        AddGridColumn(grid, nameof(CompanyRecordRow.Reference), "Reference", DataGridViewAutoSizeColumnMode.Fill, 120, 90);
+        AddGridColumn(grid, nameof(CompanyRecordRow.Status), "Status", DataGridViewAutoSizeColumnMode.Fill, 90, 80);
+        AddGridColumn(grid, nameof(CompanyRecordRow.Date), "Date", DataGridViewAutoSizeColumnMode.Fill, 110, 90, format: "d MMM yyyy");
+        AddGridColumn(grid, nameof(CompanyRecordRow.Amount), "Amount", DataGridViewAutoSizeColumnMode.Fill, 110, 100);
+        AddGridColumn(grid, nameof(CompanyRecordRow.Quantity), "Qty", DataGridViewAutoSizeColumnMode.Fill, 60, 60);
+        AddGridColumn(grid, nameof(CompanyRecordRow.Detail), "Detail", DataGridViewAutoSizeColumnMode.Fill, 240, 150, wrap: true);
+        grid.DataSource = new BindingList<CompanyRecordRow>(rows);
+        SizeColumnsToContent(grid);
+        grid.DataBindingComplete += (_, _) => ClearGridSelection(grid);
+
+        var metricLabel = metric is { } value ? CompanyMetricLabel(value) : "All metrics";
+        var subtitle =
+            $"{branch.Branch} · {metricLabel} · " +
+            $"{report.FromUtc:d MMM yyyy} to {report.ToUtcExclusive.AddDays(-1):d MMM yyyy} · " +
+            $"{rows.Count:N0} record(s)";
+
+        using var dialog = new CompanyRecordsDialog(subtitle, grid);
+        dialog.ShowDialog(this);
+    }
+
+    private static string CompanyRecordLabel(string metric) => metric switch
+    {
+        "sales" => "Sales",
+        "netSales" => "Net sales",
+        "refunds" => "Refunds",
+        "voids" => "Voids",
+        "units" => "Units",
+        _ => metric
+    };
+
     // ---- CRM insights and retention ----
+
+    private void SetInsightsMode(InsightsMode mode)
+    {
+        _insightsMode = mode;
+        var showInsights = mode == InsightsMode.Insights;
+        foreach (var control in _insightsContentControls)
+            control.Visible = showInsights;
+
+        // Keep the reporting controls outside of the scroll host. Charts have their own long
+        // scrolling canvas; the Insights controls stay in the page's normal layout flow.
+        _insightsScroll.Visible = !showInsights;
+        _chartsCanvas.Visible = !showInsights;
+        _chartsScrollGutter.Visible = !showInsights;
+        _insightsScroll.AutoScroll = !showInsights;
+        if (!showInsights)
+        {
+            _insightsScroll.AutoScrollPosition = Point.Empty;
+            _insightsScroll.AutoScrollMinSize = new Size(0, _chartsCanvas.Height);
+            // The graph page is designed as a vertical report. Keep the native bottom bar
+            // hidden even when the vertical scrollbar reduces the viewport by a few pixels.
+            _insightsScroll.HorizontalScroll.Enabled = false;
+            _insightsScroll.HorizontalScroll.Visible = false;
+        }
+
+        ArrangeInsightsPage();
+        if (!showInsights)
+            _chartsScrollGutter.BringToFront();
+        RefreshInsightsStatus();
+    }
 
     private async Task LoadInsightsAsync()
     {
@@ -1248,39 +2005,43 @@ public sealed partial class TenantOwnerManagerForm
         var toExclusive = DateTime.SpecifyKind(_insightsTo.Value.Date.AddDays(1), DateTimeKind.Local);
         if (from >= toExclusive)
         {
-            _insightsStatus.Text = "The start date must not be after the end date.";
+            _insightsLoadState = InsightsLoadState.NotLoaded;
+            SetInsightsStatus("The start date must not be after the end date.");
             return;
         }
 
+        _insightsLoadState = InsightsLoadState.Loading;
+        RefreshInsightsStatus();
         _loadInsights.Enabled = false;
-        _insightsStatus.Text = "Loading CRM insights...";
         try
         {
             var branchId = (_insightsBranch.SelectedItem as OwnerBranchOption)?.Id;
             _insights = await _ownerApi.GetCrmInsightsAsync(
                 new DateTimeOffset(from), new DateTimeOffset(toExclusive), branchId);
+            _insightsLoadState = InsightsLoadState.Loaded;
 
             foreach (var kpi in _insights.Kpis)
             {
                 if (_insightTiles.TryGetValue(kpi.Key, out var tile))
-                    tile.Value = kpi.Value;
+                {
+                    tile.Value = FormatInsightKpi(kpi);
+                    tile.AccessibleDescription = kpi.Description;
+                }
             }
 
             for (var i = 0; i < _insightCharts.Count; i++)
             {
-                _insightCharts[i].Chart = i < _insights.Charts.Count ? _insights.Charts[i] : null;
-                _insightCharts[i].Invalidate();
+                var key = i < InsightChartOrder.Length ? InsightChartOrder[i] : string.Empty;
+                _insightCharts[i].Chart = _insights.Charts.FirstOrDefault(chart => chart.Key == key);
             }
 
-            SelectInsightMetric(_selectedInsightMetric);
-            _insightsStatus.Text =
-                $"{_insights.Charts.Count} graphs · {_insights.Details.Count} underlying record(s) · " +
-                "voided sales are excluded.";
+            RefreshInsightsStatus();
         }
         catch (HttpRequestException exception)
         {
-            _insightsStatus.Text = "Could not load CRM insights.";
-            MessageBox.Show(exception.Message, "CRM request failed",
+            _insightsLoadState = InsightsLoadState.Failed;
+            RefreshInsightsStatus();
+            MessageBox.Show(exception.Message, "Insights request failed",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
@@ -1289,28 +2050,184 @@ public sealed partial class TenantOwnerManagerForm
         }
     }
 
-    private void SelectInsightMetric(string metric)
+    private void SetInsightsStatus(string message)
     {
-        _selectedInsightMetric = metric;
-        if (_insights is null)
-            return;
+        _insightsStatus.Text = message;
+        _chartsStatus.Text = message;
+        _chartsScope.Text = _insights is null
+            ? "Load insights, then click any chart to inspect its records."
+            : $"Loaded scope: {InsightFiltersSummary()} · click a chart to inspect its records.";
+    }
 
-        var rows = _insights.Details.Where(row => row.Metric == metric).ToList();
-        _insightsDetailGrid.DataSource = null;
-        _insightsDetailGrid.DataSource = rows;
-        SizeColumnsToContent(_insightsDetailGrid);
-
-        var chart = _insights.Charts.FirstOrDefault(item => item.Key == metric);
-        if (_insightMetricCaption is not null)
+    private static string FormatInsightKpi(CrmKpiDto kpi)
+    {
+        if (kpi.Key is CrmInsightKeys.Sales or CrmInsightKeys.AverageSpend)
         {
-            _insightMetricCaption.Text = chart is null
-                ? rows.FirstOrDefault()?.Metric ?? "Selected KPI"
-                : chart.Title;
+            if (decimal.TryParse(kpi.Value, System.Globalization.NumberStyles.Number,
+                    System.Globalization.CultureInfo.InvariantCulture, out var amount) ||
+                decimal.TryParse(kpi.Value, System.Globalization.NumberStyles.Number,
+                    TenantCurrencyFormatter.Culture, out amount))
+                return TenantCurrencyFormatter.Format(amount);
         }
 
-        for (var i = 0; i < _insightCharts.Count; i++)
-            _insightCharts[i].Selected = _insightCharts[i].Chart?.Key == metric;
+        return kpi.Value;
     }
+
+    private void RefreshInsightsStatus()
+    {
+        var message = _insightsLoadState switch
+        {
+            InsightsLoadState.Loading => "Loading insights...",
+            InsightsLoadState.Failed =>
+                "Insights could not be loaded. Check the connection and load again.",
+            InsightsLoadState.Loaded when _insights is not null =>
+                $"8 KPI cards · 6 chart topics · {InsightFiltersSummary()} · " +
+                "select a card or chart to inspect its records.",
+            _ => "Load insights to see eight KPI cards and six chart topics."
+        };
+
+        if (_insightsLoadState == InsightsLoadState.Loaded && InsightsFiltersChanged())
+            message += " Filters changed · load insights to apply them.";
+
+        SetInsightsStatus(message);
+    }
+
+    private bool InsightsFiltersChanged()
+    {
+        if (_insights is null)
+            return false;
+
+        var from = DateTime.SpecifyKind(_insightsFrom.Value.Date, DateTimeKind.Local)
+            .ToUniversalTime();
+        var to = DateTime.SpecifyKind(_insightsTo.Value.Date.AddDays(1), DateTimeKind.Local)
+            .ToUniversalTime();
+        var branchId = (_insightsBranch.SelectedItem as OwnerBranchOption)?.Id;
+        return ToUtc(_insights.FromUtc) != from ||
+            ToUtc(_insights.ToUtcExclusive) != to ||
+            _insights.BranchId != branchId;
+    }
+
+    private static DateTime ToUtc(DateTime value) => value.Kind == DateTimeKind.Local
+        ? value.ToUniversalTime()
+        : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
+    /// <summary>
+    /// Highlights the card or graph the user picked, the same way the Business Performance cards
+    /// show their selected KPI.
+    /// </summary>
+    private void SelectInsightCard(string metric)
+    {
+        _selectedInsightMetric = metric;
+        foreach (var entry in _insightTileOrder)
+            entry.Tile.Selected = entry.Key == metric;
+        foreach (var chart in _insightCharts)
+            chart.Selected = chart.Chart?.Key == metric;
+    }
+
+    private string InsightFiltersSummary()
+    {
+        if (_insights is null)
+        {
+            var selectedBranch = (_insightsBranch.SelectedItem as OwnerBranchOption)?.Name
+                ?? "All branches";
+            return $"selected {_insightsFrom.Value:d MMM yyyy} to " +
+                $"{_insightsTo.Value:d MMM yyyy} · {selectedBranch}";
+        }
+
+        // A modal always describes the report that is actually loaded, even if the user has
+        // since changed the selector on the page.
+        return $"{_insights.FromUtc:d MMM yyyy} to " +
+            $"{_insights.ToUtcExclusive.AddDays(-1):d MMM yyyy} · " +
+            LoadedBranchName(_insights.BranchId);
+    }
+
+    private string LoadedBranchName(Guid? branchId) => branchId is null
+        ? "All branches"
+        : _ownerBranches.FirstOrDefault(branch => branch.Id == branchId)?.Name
+            ?? branchId.Value.ToString("N")[..8].ToUpperInvariant();
+
+    private static string InsightMetricTitle(string metric) => metric switch
+    {
+        "new-customers" => "New customers",
+        "active-customers" => "Active customers",
+        "sales" => "Net customer sales",
+        "average-spend" => "Average spend",
+        "repeat-customers" => "Repeat customers",
+        "points-earned" => "Points earned",
+        "points-redeemed" => "Points redeemed",
+        "open-interactions" => "Open interactions",
+        "first-time" => "First-time versus repeat customers",
+        "purchase-frequency" => "Purchase frequency",
+        "purchase-recency" => "Days since last purchase",
+        "customer-groups" => "Sales by customer group",
+        "loyalty-points" => "Loyalty points earned and redeemed",
+        "interactions" => "Customer inquiries, complaints and feedback",
+        _ => metric
+    };
+
+    /// <summary>
+    /// The records behind one KPI card or graph. They come from the report that is loaded on the
+    /// page, so the modal can never show a different period or branch than the figure it explains.
+    /// </summary>
+    private void ShowInsightRecords(string metric)
+    {
+        var chart = _insights?.Charts.FirstOrDefault(item => item.Key == metric);
+        var title = chart?.Title ?? InsightMetricTitle(metric);
+        var subtitle = $"{InsightFiltersSummary()} · source records";
+        var grid = new DataGridView();
+        StyleGrid(grid);
+
+        string? notice = _insightsLoadState switch
+        {
+            InsightsLoadState.Loading => "Records are loading for the selected dates and branch...",
+            InsightsLoadState.Failed => "Insights could not be loaded. Check the connection, then load insights again.",
+            InsightsLoadState.NotLoaded => "Load insights to see the records behind this figure.",
+            _ => null
+        };
+
+        if (notice is null && _insights is null)
+            notice = "Load insights to see the records behind this figure.";
+
+        if (notice is null && _insights is not null)
+        {
+            var rows = _insights.Details
+                .Where(row => string.Equals(row.Metric, metric, StringComparison.Ordinal))
+                .Select(row => new InsightRecordRow(
+                    row.Reference,
+                    row.Label,
+                    row.Status,
+                    ToLocalDisplay(row.OccurredAtUtc),
+                    row.Amount is decimal amount ? TenantCurrencyFormatter.Format(amount) : string.Empty,
+                    row.Quantity,
+                    row.Detail))
+                .ToList();
+
+            AddGridColumn(grid, nameof(InsightRecordRow.Reference), "Reference", DataGridViewAutoSizeColumnMode.Fill, 100, 80);
+            AddGridColumn(grid, nameof(InsightRecordRow.Customer), "Customer / record", DataGridViewAutoSizeColumnMode.Fill, 170, 120, wrap: true);
+            AddGridColumn(grid, nameof(InsightRecordRow.Status), "Status / group", DataGridViewAutoSizeColumnMode.Fill, 110, 90);
+            AddGridColumn(grid, nameof(InsightRecordRow.Date), "Date", DataGridViewAutoSizeColumnMode.Fill, 100, 90, format: "d MMM yyyy");
+            AddGridColumn(grid, nameof(InsightRecordRow.Amount), "Amount", DataGridViewAutoSizeColumnMode.Fill, 100, 90);
+            AddGridColumn(grid, nameof(InsightRecordRow.Quantity), "Qty / points", DataGridViewAutoSizeColumnMode.Fill, 80, 70);
+            AddGridColumn(grid, nameof(InsightRecordRow.Detail), "Detail", DataGridViewAutoSizeColumnMode.Fill, 260, 160, wrap: true);
+            grid.DataSource = new BindingList<InsightRecordRow>(rows);
+            SizeColumnsToContent(grid);
+            grid.DataBindingComplete += (_, _) => ClearGridSelection(grid);
+
+            subtitle = $"{InsightFiltersSummary()} · {rows.Count:N0} record(s)";
+            if (rows.Count == 0)
+            {
+                notice = "No records in the loaded period and branch contribute to this figure. " +
+                    "Widen the dates or clear the branch filter, then load insights again.";
+            }
+        }
+
+        using var dialog = new InsightRecordsDialog(title, subtitle, grid, notice);
+        dialog.ShowDialog(this);
+    }
+
+    private static DateTime? ToLocalDisplay(DateTime? value) => value is { } utc
+        ? (utc.Kind == DateTimeKind.Utc ? utc : DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToLocalTime()
+        : null;
 
     private async Task RefreshRetentionAsync()
     {
@@ -1327,7 +2244,7 @@ public sealed partial class TenantOwnerManagerForm
                     action.Id,
                     action.Name,
                     action.TargetSegment,
-                    action.Scope == "Branch" ? action.BranchName ?? "Branch" : "Company-wide",
+                    action.Scope == "Branch" ? action.BranchName ?? "Branch" : "Company",
                     action.ResponsibleTeam,
                     action.DueDateUtc,
                     action.Status))
@@ -1335,7 +2252,7 @@ public sealed partial class TenantOwnerManagerForm
             SizeColumnsToContent(_retentionGrid);
             UpdateRetentionButtons();
             _retentionStatus.Text = _retentionActions.Count == 0
-                ? "No retention actions yet. Select a graph and create a plan from its insight."
+                ? "No retention actions yet. Use New retention action to record a follow-up plan."
                 : $"{_retentionActions.Count} action(s). Status changes are recorded in the audit history.";
         }
         catch (HttpRequestException exception)
@@ -1385,7 +2302,9 @@ public sealed partial class TenantOwnerManagerForm
         var chart = _insights?.Charts.FirstOrDefault(item => item.Key == _selectedInsightMetric);
         using var dialog = new RetentionActionDialog(
             null,
-            chart is null ? "Selected CRM insight" : $"{chart.Title}: {chart.Subtitle}",
+            chart is null
+                ? "Manual follow-up recorded by the retention team"
+                : $"{chart.Title}: {chart.Subtitle}",
             _retentionCustomers,
             _ownerBranches,
             _isOwnerManager);

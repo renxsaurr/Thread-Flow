@@ -424,7 +424,12 @@ public sealed record CompanyPerformanceDto(
 
 public sealed record CrmKpiDto(string Key, string Label, string Value, string Description);
 
-public sealed record CrmSeriesPointDto(string Label, decimal Primary, decimal Secondary);
+public sealed record CrmSeriesPointDto(
+    string Label,
+    decimal Primary,
+    decimal Secondary,
+    string Group = "",
+    string Annotation = "");
 
 public sealed record CrmChartDto(
     string Key,
@@ -432,7 +437,9 @@ public sealed record CrmChartDto(
     string Subtitle,
     string PrimaryLabel,
     string SecondaryLabel,
-    IReadOnlyList<CrmSeriesPointDto> Points);
+    IReadOnlyList<CrmSeriesPointDto> Points,
+    string Kind = "bars",
+    string ValueFormat = "count");
 
 public sealed record CrmInsightDetailDto(
     string Metric,

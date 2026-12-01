@@ -133,6 +133,55 @@ public sealed partial class TenantOwnerManagerForm
         }
     }
 
+    /// <summary>
+    /// The source records behind one branch row of the business performance comparison. The page
+    /// builds and styles the table, so the drill-down uses the workspace's own grid look.
+    /// </summary>
+    private sealed class CompanyRecordsDialog : Form
+    {
+        private const int DialogWidth = 980;
+        private const int DialogHeight = 560;
+
+        public CompanyRecordsDialog(string subtitle, DataGridView grid)
+        {
+            DialogChrome.Prepare(this);
+            SuspendLayout();
+
+            const int inner = DialogWidth - DialogChrome.Pad * 2;
+            var gridTop = DialogChrome.HeaderHeight + 16;
+            var buttonTop = DialogHeight - DialogChrome.Pad - DialogChrome.ButtonHeight;
+
+            ClientSize = new Size(DialogWidth, DialogHeight);
+            Text = "Branch records";
+
+            Controls.Add(DialogChrome.CreateHeader(
+                this,
+                "Source records",
+                subtitle,
+                DialogWidth));
+
+            grid.Location = new Point(DialogChrome.Pad, gridTop);
+            grid.Size = new Size(inner, Math.Max(120, buttonTop - gridTop - 16));
+            grid.Anchor =
+                AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            Controls.Add(grid);
+
+            var close = new DialogButton("Close", primary: true)
+            {
+                Location = new Point(DialogWidth - DialogChrome.Pad - 110, buttonTop),
+                Size = new Size(110, DialogChrome.ButtonHeight),
+                DialogResult = DialogResult.Cancel
+            };
+            Controls.Add(close);
+            CancelButton = close;
+
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ResumeLayout(false);
+            PerformLayout();
+        }
+    }
+
     /// <summary>Create or edit a retention plan, including its customer selection.</summary>
     private sealed class RetentionActionDialog : Form
     {
@@ -161,7 +210,10 @@ public sealed partial class TenantOwnerManagerForm
             DialogChrome.Prepare(this);
             SuspendLayout();
 
-            ClientSize = new Size(DialogWidth, 824);
+            const int left = DialogChrome.Pad;
+            const int inner = DialogWidth - DialogChrome.Pad * 2;
+            const int footerHeight = DialogChrome.ButtonHeight + 24;
+
             Text = existing is null ? "New retention action" : "Edit retention action";
 
             Controls.Add(DialogChrome.CreateHeader(
@@ -170,9 +222,16 @@ public sealed partial class TenantOwnerManagerForm
                 "A saved plan built from a CRM insight. Follow-ups are recorded, not sent automatically.",
                 DialogWidth));
 
-            const int left = DialogChrome.Pad;
-            const int inner = DialogWidth - DialogChrome.Pad * 2;
-            var y = DialogChrome.HeaderHeight + 16;
+            // Everything between the header and the footer scrolls, so the card can never grow
+            // past the screen and the Cancel/Save actions always stay in reach.
+            var body = new Panel
+            {
+                BackColor = Color.White,
+                Location = new Point(0, DialogChrome.HeaderHeight),
+                AutoScroll = true
+            };
+
+            var y = 8;
 
             _name.MaxLength = 120;
             _segment.MaxLength = 200;
@@ -193,32 +252,32 @@ public sealed partial class TenantOwnerManagerForm
             _branch.SelectedIndex = 0;
             _branch.Enabled = false;
 
-            Controls.AddRange(MakeField("Action name", _name, new Point(left, y), 400));
-            Controls.AddRange(MakeField("Scope", _scope, new Point(left + 420, y), 130));
-            Controls.AddRange(MakeField("Branch", _branch, new Point(left + 570, y), 142));
+            body.Controls.AddRange(MakeField("Action name", _name, new Point(left, y), 356));
+            body.Controls.AddRange(MakeField("Scope", _scope, new Point(left + 376, y), 130));
+            body.Controls.AddRange(MakeField("Branch", _branch, new Point(left + 526, y), 186));
             y += 82;
 
-            Controls.AddRange(MakeField("Target segment", _segment, new Point(left, y), 400));
-            Controls.AddRange(MakeField("Responsible person or team", _responsible, new Point(left + 420, y), 292));
+            body.Controls.AddRange(MakeField("Target segment", _segment, new Point(left, y), 400));
+            body.Controls.AddRange(MakeField("Responsible person or team", _responsible,
+                new Point(left + 420, y), 292));
             y += 82;
 
-            Controls.AddRange(MakeField("Target customers (optional description)", _targetDescription,
+            body.Controls.AddRange(MakeField("Target customers (optional description)", _targetDescription,
                 new Point(left, y), inner));
             y += 82;
 
-            Controls.AddRange(MakeField("Source insight / reason", _source, new Point(left, y), 326, 74));
-            Controls.AddRange(MakeField("Planned action", _planned, new Point(left + 346, y), 326, 74));
+            body.Controls.AddRange(MakeField("Source insight / reason", _source, new Point(left, y), 326, 74));
+            body.Controls.AddRange(MakeField("Planned action", _planned, new Point(left + 346, y), 326, 74));
             y += 104;
 
-            Controls.AddRange(MakeField("Start date", _start, new Point(left, y), 220));
-            Controls.AddRange(MakeField("Due date", _due, new Point(left + 240, y), 220));
+            body.Controls.AddRange(MakeField("Start date", _start, new Point(left, y), 220));
+            body.Controls.AddRange(MakeField("Due date", _due, new Point(left + 240, y), 220));
             y += 82;
 
             _customers.CheckOnClick = true;
             _customers.Font = new Font("Segoe UI", 9F);
             _customers.BorderStyle = BorderStyle.None;
             _customers.BackColor = Color.White;
-            _customers.Height = 84;
             var chosenIds = (existing?.CustomerIds ?? []).ToHashSet();
             foreach (var customer in customers)
             {
@@ -240,36 +299,55 @@ public sealed partial class TenantOwnerManagerForm
             {
                 BackColor = Color.White,
                 Location = new Point(left, y + 20),
-                Size = new Size(inner, 94)
+                Size = new Size(inner, 120)
             };
             customerFrame.Paint += (_, e) =>
             {
                 using var pen = new Pen(Color.FromArgb(208, 213, 221));
                 e.Graphics.DrawRectangle(pen, 0, 0, customerFrame.Width - 1, customerFrame.Height - 1);
             };
-            _customers.SetBounds(8, 6, inner - 16, 80);
+            _customers.SetBounds(8, 6, inner - 16, 106);
             customerFrame.Controls.Add(_customers);
-            y += 122;
+            body.Controls.AddRange([customerLabel, customerFrame]);
+            y += 20 + 120 + 12;
 
-            Controls.AddRange(MakeField("Outcome notes (optional)", _outcome,
-                new Point(left, y), inner, 60));
-            y += 84;
+            body.Controls.AddRange(MakeField("Outcome notes (optional)", _outcome,
+                new Point(left, y), inner, 90));
+            y += 22 + 90 + 12;
 
+            var contentHeight = y;
+            var owner = Form.ActiveForm;
+            var workingArea = owner is null
+                ? Screen.PrimaryScreen!.WorkingArea
+                : Screen.FromControl(owner).WorkingArea;
+            var available = Math.Max(
+                280,
+                workingArea.Height - 64 - DialogChrome.HeaderHeight - footerHeight);
+            body.Size = new Size(DialogWidth, Math.Min(contentHeight, available));
+            body.AutoScrollMinSize = new Size(0, contentHeight);
+            ClientSize = new Size(
+                DialogWidth, DialogChrome.HeaderHeight + body.Size.Height + footerHeight);
+
+            Controls.Add(body);
+            Controls.Add(DialogChrome.CreateDivider(
+                DialogWidth, DialogChrome.HeaderHeight + body.Size.Height));
+
+            var buttonTop = ClientSize.Height - DialogChrome.Pad - DialogChrome.ButtonHeight;
             var save = new DialogButton(existing is null ? "Create action" : "Save changes", primary: true)
             {
-                Location = new Point(DialogWidth - DialogChrome.Pad - 140, y + 8),
+                Location = new Point(DialogWidth - DialogChrome.Pad - 140, buttonTop),
                 Size = new Size(140, DialogChrome.ButtonHeight)
             };
             save.Click += (_, _) => Save();
 
             var cancel = new DialogButton("Cancel", primary: false)
             {
-                Location = new Point(save.Left - 12 - 100, y + 8),
+                Location = new Point(save.Left - 12 - 100, buttonTop),
                 Size = new Size(100, DialogChrome.ButtonHeight),
                 DialogResult = DialogResult.Cancel
             };
 
-            Controls.AddRange([customerLabel, customerFrame, cancel, save]);
+            Controls.AddRange([cancel, save]);
             CancelButton = cancel;
 
             if (existing is not null)
@@ -300,6 +378,7 @@ public sealed partial class TenantOwnerManagerForm
             AutoScaleMode = AutoScaleMode.Dpi;
             ResumeLayout(false);
             PerformLayout();
+            body.ScrollControlIntoView(_name);
             _name.Focus();
         }
 
@@ -401,7 +480,7 @@ public sealed partial class TenantOwnerManagerForm
             Controls.Add(DialogChrome.CreateHeader(
                 this,
                 "Change status",
-                $"Current status: {currentStatus}. Every change is recorded in the audit history.",
+                $"Current: {currentStatus}. Changes are recorded in the audit history.",
                 DialogWidth));
 
             const int inner = DialogWidth - DialogChrome.Pad * 2;
@@ -741,11 +820,315 @@ public sealed partial class TenantOwnerManagerForm
     }
 
     /// <summary>
-    /// One CRM graph: a titled mini bar chart with a primary and a secondary series. Clicking it
-    /// selects the graph, which fills the underlying records table.
+    /// The top-right view switch. It follows the same segmented control pattern as the Sales
+    /// workspace: one outlined field, one blue selection, click or arrow keys to change it.
     /// </summary>
+    private sealed class InsightsViewSwitch : Control
+    {
+        private readonly List<string> _items = ["Insights", "Charts"];
+        private int _selectedIndex;
+        private int _hoverIndex = -1;
+
+        public InsightsViewSwitch()
+        {
+            TabStop = true;
+            Cursor = Cursors.Hand;
+            AccessibleRole = AccessibleRole.RadioButton;
+            Font = PrimaryButtonFont;
+
+            SetStyle(
+                ControlStyles.UserPaint |
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+        }
+
+        public event EventHandler? SelectedIndexChanged;
+
+        public void SetItems(params string[] items)
+        {
+            if (items.Length == 0)
+                return;
+
+            _items.Clear();
+            _items.AddRange(items);
+            Invalidate();
+        }
+
+        [DefaultValue(0)]
+        public int SelectedIndex
+        {
+            get => _selectedIndex;
+            set
+            {
+                if (value < 0 || value >= _items.Count || value == _selectedIndex)
+                    return;
+
+                _selectedIndex = value;
+                Invalidate();
+                SelectedIndexChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        private Rectangle InnerBounds()
+        {
+            var inset = (int)Math.Round(3 * DeviceDpi / 96f);
+            return Rectangle.Inflate(new Rectangle(0, 0, Width - 1, Height - 1), -inset, -inset);
+        }
+
+        private Rectangle SegmentBounds(int index)
+        {
+            var inner = InnerBounds();
+            var width = inner.Width / _items.Count;
+            var left = inner.Left + index * width;
+            var right = index == _items.Count - 1 ? inner.Right : left + width;
+            return new Rectangle(left, inner.Top, right - left, inner.Height);
+        }
+
+        private int SegmentAt(Point point) => Enumerable.Range(0, _items.Count)
+            .FirstOrDefault(index => SegmentBounds(index).Contains(point), -1);
+
+        protected override bool IsInputKey(Keys keyData) =>
+            keyData is Keys.Left or Keys.Right || base.IsInputKey(keyData);
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            var hover = SegmentAt(e.Location);
+            if (hover != _hoverIndex)
+            {
+                _hoverIndex = hover;
+                Invalidate();
+            }
+
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            _hoverIndex = -1;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            Focus();
+            if (e.Button == MouseButtons.Left)
+            {
+                var index = SegmentAt(e.Location);
+                if (index >= 0)
+                    SelectedIndex = index;
+            }
+
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode is Keys.Left or Keys.Right)
+            {
+                var next = Math.Clamp(_selectedIndex + (e.KeyCode == Keys.Right ? 1 : -1),
+                    0, _items.Count - 1);
+                SelectedIndex = next;
+                e.Handled = true;
+            }
+
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnGotFocus(e);
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnLostFocus(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Parent?.BackColor ?? BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            var scale = DeviceDpi / 96f;
+            var radius = Math.Max(2, (int)Math.Round(8 * scale));
+            using (var path = RoundedRectangle(new Rectangle(0, 0, Width - 1, Height - 1), radius))
+            using (var fill = new SolidBrush(Palette.BackgroundSecondary.Color))
+            using (var pen = new Pen(
+                       Focused && ShowFocusCues ? Palette.Primary.Color : BrandTints.powderBlue.Color,
+                       1f))
+            {
+                g.FillPath(fill, path);
+                g.DrawPath(pen, path);
+            }
+
+            const TextFormatFlags flags = TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
+
+            for (var i = 0; i < _items.Count; i++)
+            {
+                var segment = SegmentBounds(i);
+                var selected = i == _selectedIndex;
+                if (selected || i == _hoverIndex)
+                {
+                    using var path = RoundedRectangle(segment, Math.Max(2, radius - 2));
+                    using var fill = new SolidBrush(selected
+                        ? Palette.Primary.Color
+                        : Color.FromArgb(236, 242, 252));
+                    g.FillPath(fill, path);
+                }
+
+                TextRenderer.DrawText(
+                    g, _items[i],
+                    selected ? PrimaryButtonFont : SecondaryButtonFont,
+                    segment,
+                    selected ? Color.White : Palette.TextPrimary.Color,
+                    flags);
+            }
+        }
+    }
+
+    /// <summary>
+    /// One CRM graph. The control picks its own drawing style from the data: a dated time series
+    /// with spaced date labels, a category comparison with a legend, or two separate
+    /// distributions. Clicking the card opens the records behind it.
+    /// </summary>
+    /// <summary>White-backed scrollbar painted over the themed native scrollbar gutter.</summary>
+    private sealed class ChartsScrollGutter : Control
+    {
+        private int _viewportHeight;
+        private int _contentHeight;
+        private int _scrollOffset;
+        private bool _dragging;
+        private int _dragStartY;
+        private int _dragStartOffset;
+
+        public ChartsScrollGutter()
+        {
+            SetStyle(
+                ControlStyles.UserPaint |
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw |
+                ControlStyles.Selectable,
+                true);
+            Cursor = Cursors.Hand;
+            TabStop = true;
+            AccessibleRole = AccessibleRole.ScrollBar;
+        }
+
+        public event EventHandler<int>? ScrollRequested;
+
+        public void UpdateScrollMetrics(int viewportHeight, int contentHeight, int offset)
+        {
+            _viewportHeight = Math.Max(0, viewportHeight);
+            _contentHeight = Math.Max(0, contentHeight);
+            _scrollOffset = Math.Clamp(offset, 0, Math.Max(0, _contentHeight - _viewportHeight));
+            AccessibleName = _contentHeight > _viewportHeight
+                ? "Charts vertical scrollbar"
+                : "Charts scrollbar";
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Color.White);
+            if (_contentHeight <= _viewportHeight || Height <= 0)
+                return;
+
+            var scale = DeviceDpi / 96f;
+            var thumbHeight = Math.Clamp(
+                (int)Math.Round((double)Height * _viewportHeight / _contentHeight),
+                (int)Math.Round(34 * scale),
+                Height);
+            var maxOffset = Math.Max(1, _contentHeight - _viewportHeight);
+            var travel = Math.Max(0, Height - thumbHeight);
+            var thumbTop = (int)Math.Round((double)travel * _scrollOffset / maxOffset);
+            var thumbWidth = Math.Max(5, (int)Math.Round(7 * scale));
+            var thumb = new Rectangle((Width - thumbWidth) / 2, thumbTop, thumbWidth, thumbHeight);
+
+            using var brush = new SolidBrush(Color.FromArgb(151, 177, 235));
+            using var path = RoundedRectangle(
+                new RectangleF(thumb.X, thumb.Y, thumb.Width, thumb.Height), thumbWidth / 2f);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.FillPath(brush, path);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left || _contentHeight <= _viewportHeight)
+                return;
+
+            var thumb = GetThumbBounds();
+            if (thumb.Contains(e.Location))
+            {
+                _dragging = true;
+                _dragStartY = e.Y;
+                _dragStartOffset = _scrollOffset;
+                Capture = true;
+                Cursor = Cursors.SizeNS;
+                return;
+            }
+
+            var amount = Math.Max(1, _viewportHeight - 48);
+            RequestScroll(_scrollOffset + (e.Y < thumb.Top ? -amount : amount));
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (!_dragging)
+                return;
+
+            var thumb = GetThumbBounds();
+            var travel = Math.Max(1, Height - thumb.Height);
+            var maxOffset = Math.Max(1, _contentHeight - _viewportHeight);
+            var nextTop = Math.Clamp(thumb.Top + e.Y - _dragStartY, 0, travel);
+            RequestScroll(_dragStartOffset + (int)Math.Round((double)nextTop / travel * maxOffset));
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            _dragging = false;
+            Capture = false;
+            Cursor = Cursors.Hand;
+        }
+
+        private Rectangle GetThumbBounds()
+        {
+            if (_contentHeight <= _viewportHeight || Height <= 0)
+                return Rectangle.Empty;
+
+            var scale = DeviceDpi / 96f;
+            var thumbHeight = Math.Clamp(
+                (int)Math.Round((double)Height * _viewportHeight / _contentHeight),
+                (int)Math.Round(34 * scale),
+                Height);
+            var travel = Math.Max(0, Height - thumbHeight);
+            var maxOffset = Math.Max(1, _contentHeight - _viewportHeight);
+            var top = (int)Math.Round((double)travel * _scrollOffset / maxOffset);
+            var thumbWidth = Math.Max(5, (int)Math.Round(7 * scale));
+            return new Rectangle((Width - thumbWidth) / 2, top, thumbWidth, thumbHeight);
+        }
+
+        private void RequestScroll(int offset) =>
+            ScrollRequested?.Invoke(this,
+                Math.Clamp(offset, 0, Math.Max(0, _contentHeight - _viewportHeight)));
+    }
+
     private sealed class InsightChart : Control
     {
+        private static readonly Color SecondaryBarColor = Color.FromArgb(129, 158, 240);
+
         private CrmChartDto? _chart;
         private bool _selected;
 
@@ -755,9 +1138,11 @@ public sealed partial class TenantOwnerManagerForm
                 ControlStyles.UserPaint |
                 ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.OptimizedDoubleBuffer |
-                ControlStyles.ResizeRedraw,
+                ControlStyles.ResizeRedraw |
+                ControlStyles.Selectable,
                 true);
             Cursor = Cursors.Hand;
+            TabStop = true;
             AccessibleRole = AccessibleRole.PushButton;
         }
 
@@ -770,7 +1155,7 @@ public sealed partial class TenantOwnerManagerForm
             set
             {
                 _chart = value;
-                AccessibleName = value?.Title ?? "CRM graph";
+                AccessibleName = value is null ? "CRM graph" : $"CRM graph: {value.Title}";
                 Invalidate();
             }
         }
@@ -781,6 +1166,9 @@ public sealed partial class TenantOwnerManagerForm
             get => _selected;
             set
             {
+                if (_selected == value)
+                    return;
+
                 _selected = value;
                 Invalidate();
             }
@@ -793,113 +1181,559 @@ public sealed partial class TenantOwnerManagerForm
             base.OnClick(e);
         }
 
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode is Keys.Space or Keys.Enter && _chart is not null)
+            {
+                ChartSelected?.Invoke(this, _chart.Key);
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+
+            base.OnKeyDown(e);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            g.Clear(Parent?.BackColor ?? BackColor);
+            g.Clear(Color.White);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.Half;
 
             var scale = DeviceDpi / 96f;
             var bounds = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
-            using (var path = RoundedRectangle(bounds, 7f * scale))
+            using (var path = RoundedRectangle(bounds, 8f * scale))
             using (var fill = new SolidBrush(Palette.BackgroundSecondary.Color))
-            using (var pen = new Pen(_selected ? Palette.Primary.Color : BrandTints.powderBlue.Color,
+            using (var pen = new Pen(
+                       _selected ? Palette.Primary.Color : BrandTints.powderBlue.Color,
                        _selected ? 2f : 1f))
             {
                 g.FillPath(fill, path);
                 g.DrawPath(pen, path);
             }
 
-            var pad = (int)Math.Round(10 * scale);
-            var textWidth = Width - pad * 2;
+            var pad = (int)Math.Round(24 * scale);
+            var textWidth = Math.Max(1, Width - pad * 2);
+
+            using var titleFont = new Font("Segoe UI Semibold", 13F);
+            using var bodyFont = new Font("Segoe UI", 10F);
+            using var groupFont = new Font("Segoe UI Semibold", 10F);
+            using var tickFont = new Font("Segoe UI", 10F);
+            using var valueFont = new Font("Segoe UI Semibold", 11F);
+            using var tinyFont = new Font("Segoe UI", 9.5F);
 
             if (_chart is null)
             {
+                DrawCentered(g, "Load insights to see this graph.", bodyFont, pad);
+                return;
+            }
+
+            var titleHeight = MeasureHeight(_chart.Title, titleFont, textWidth, 2);
+            TextRenderer.DrawText(
+                g, _chart.Title, titleFont,
+                new Rectangle(pad, pad, textWidth, titleHeight),
+                Palette.TextPrimary.Color,
+                TextFormatFlags.Left | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            var y = pad + titleHeight + (int)Math.Round(6 * scale);
+
+            if (!string.IsNullOrWhiteSpace(_chart.Subtitle))
+            {
+                var subtitleHeight = MeasureHeight(_chart.Subtitle, tinyFont, textWidth, 2);
                 TextRenderer.DrawText(
-                    g,
-                    "No graph data yet",
-                    Font,
-                    new Rectangle(pad, pad, textWidth, Height - pad * 2),
+                    g, _chart.Subtitle, tinyFont,
+                    new Rectangle(pad, y, textWidth, subtitleHeight),
+                    Palette.TextSecondary.Color,
+                    TextFormatFlags.Left | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                y += subtitleHeight + (int)Math.Round(8 * scale);
+            }
+
+            var points = _chart.Points;
+            if (points.Count == 0)
+            {
+                DrawCentered(g, "No records in this period.", bodyFont, pad);
+                return;
+            }
+
+            var twoSeries = !string.IsNullOrWhiteSpace(_chart.SecondaryLabel) &&
+                !string.Equals(_chart.Kind, "distribution", StringComparison.OrdinalIgnoreCase);
+            // Only a real two-series comparison gets a legend; a single series is named in the title.
+            if (twoSeries)
+            {
+                var swatch = (int)Math.Round(10 * scale);
+                var gap = (int)Math.Round(24 * scale);
+                var x = pad;
+                foreach (var item in new (Color Color, string Label)[]
+                         {
+                             (Palette.Primary.Color, _chart.PrimaryLabel),
+                             (SecondaryBarColor, _chart.SecondaryLabel)
+                         })
+                {
+                    using (var brush = new SolidBrush(item.Color))
+                        g.FillRectangle(brush, x, y + 3, swatch, swatch);
+                    var labelWidth = Math.Max(80, textWidth / 3 - swatch - 8);
+                    TextRenderer.DrawText(
+                        g, item.Label, tinyFont,
+                        new Rectangle(x + swatch + 8, y, labelWidth, Math.Max(tinyFont.Height + 4, swatch + 8)),
+                        Palette.TextSecondary.Color,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                        TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
+                        TextFormatFlags.EndEllipsis);
+                    x += swatch + 8 + labelWidth + gap;
+                }
+
+                y += Math.Max(tinyFont.Height + 4, swatch) + (int)Math.Round(16 * scale);
+            }
+
+            var plot = new Rectangle(
+                pad, y + (int)Math.Round(6 * scale), textWidth,
+                Math.Max((int)Math.Round(48 * scale), Height - y - pad - (int)Math.Round(12 * scale)));
+            var format = _chart.ValueFormat;
+
+            if (string.Equals(_chart.Kind, "distribution", StringComparison.OrdinalIgnoreCase))
+            {
+                DrawDistribution(g, plot, points, groupFont, tickFont, valueFont, tinyFont, scale);
+            }
+            else if (string.Equals(_chart.Kind, "time", StringComparison.OrdinalIgnoreCase))
+            {
+                DrawTimeSeries(g, plot, points, twoSeries, tickFont, valueFont, format, scale);
+            }
+            else
+            {
+                DrawCategories(g, plot, points, twoSeries, tickFont, valueFont, tinyFont, format, scale);
+            }
+        }
+
+        /// <summary>
+        /// A dated series: one column per day or month, a y-maximum marker and only every so many
+        /// date labels, so a long range never turns into a wall of overlapping dates.
+        /// </summary>
+        private static void DrawTimeSeries(
+            Graphics g,
+            Rectangle plot,
+            IReadOnlyList<CrmSeriesPointDto> points,
+            bool twoSeries,
+            Font tickFont,
+            Font valueFont,
+            string format,
+            float scale)
+        {
+            var max = points.Max(point => Math.Max(point.Primary, twoSeries ? point.Secondary : 0m));
+            if (max <= 0)
+            {
+                TextRenderer.DrawText(
+                    g, "No records in this period.", tickFont, plot,
                     Palette.TextSecondary.Color,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 return;
             }
 
-            var titleFont = new Font("Segoe UI Semibold", 9F);
-            var smallFont = new Font("Segoe UI", 7.5F);
-            try
+            // Reserve measured text space both above and below the bars, including at high DPI.
+            var labelHeight = tickFont.Height + (int)Math.Round(5 * scale);
+            var dateGap = (int)Math.Round(5 * scale);
+            var peakHeight = valueFont.Height + (int)Math.Round(3 * scale);
+            var peakGap = peakHeight + (int)Math.Round(8 * scale);
+            var baseline = plot.Bottom - labelHeight - dateGap;
+            var barArea = Math.Max((int)Math.Round(40 * scale), baseline - plot.Top - peakGap);
+            baseline = Math.Min(baseline, plot.Top + peakGap + barArea);
+            var slot = (float)plot.Width / points.Count;
+            var barWidth = Math.Clamp(slot * (twoSeries ? 0.32f : 0.62f), 3f, 44f);
+
+            using (var grid = new Pen(Color.FromArgb(233, 236, 243)))
+            {
+                g.DrawLine(grid, plot.Left, baseline, plot.Right, baseline);
+                var half = baseline - barArea / 2f;
+                g.DrawLine(grid, plot.Left, half, plot.Right, half);
+            }
+
+            for (var i = 0; i < points.Count; i++)
+            {
+                var point = points[i];
+                var center = plot.Left + slot * (i + 0.5f);
+                DrawColumn(
+                    g, center - (twoSeries ? barWidth + 2 : barWidth / 2), barWidth, barArea,
+                    baseline, point.Primary, max, Palette.Primary.Color);
+                if (twoSeries)
+                    DrawColumn(
+                        g, center + 2, barWidth, barArea, baseline, point.Secondary, max,
+                        SecondaryBarColor);
+            }
+
+            TextRenderer.DrawText(
+                g, $"Peak {FormatValue(max, format)}",
+                valueFont,
+                new Rectangle(plot.Left, plot.Top, plot.Width, peakHeight),
+                Palette.TextSecondary.Color,
+                TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.SingleLine |
+                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+
+            // A readable date every N columns; long ranges never become a wall of overlapping text.
+            var minLabelWidth = 86f * scale;
+            var every = Math.Max(1, (int)Math.Ceiling(points.Count / Math.Max(2.0, plot.Width / minLabelWidth)));
+            for (var i = 0; i < points.Count; i += every)
+            {
+                var slotWidth = (int)Math.Max(64 * scale, slot * Math.Max(1, every));
+                var center = (int)(plot.Left + slot * (i + 0.5f));
+                TextRenderer.DrawText(
+                    g, points[i].Label, tickFont,
+                    new Rectangle(center - slotWidth / 2, baseline + dateGap, slotWidth, labelHeight),
+                    Palette.TextSecondary.Color,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Top |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
+                    TextFormatFlags.EndEllipsis);
+            }
+        }
+
+        private static void DrawColumn(
+            Graphics g,
+            float left,
+            float width,
+            int barArea,
+            int baseline,
+            decimal value,
+            decimal max,
+            Color color)
+        {
+            if (value <= 0)
+                return;
+
+            var height = (float)Math.Max(1.5, barArea * (double)value / (double)max);
+            using var brush = new SolidBrush(color);
+            using var bar = RoundedRectangle(
+                new RectangleF(left, baseline - height, Math.Max(1.5f, width), height), 2.5f);
+            g.FillPath(brush, bar);
+        }
+
+        /// <summary>
+        /// A category comparison: a short set of named bars, each labelled with its own value and
+        /// an optional quiet caption, plus a legend when there are two series.
+        /// </summary>
+        private static void DrawCategories(
+            Graphics g,
+            Rectangle plot,
+            IReadOnlyList<CrmSeriesPointDto> points,
+            bool twoSeries,
+            Font tickFont,
+            Font valueFont,
+            Font tinyFont,
+            string format,
+            float scale)
+        {
+            var max = points.Max(point => Math.Max(point.Primary, twoSeries ? point.Secondary : 0m));
+            if (max <= 0)
             {
                 TextRenderer.DrawText(
-                    g, _chart.Title, titleFont,
-                    new Rectangle(pad, pad, textWidth, 18),
-                    Palette.TextPrimary.Color,
-                    TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
-                    TextFormatFlags.EndEllipsis);
+                    g, "No records in this period.", tickFont, plot,
+                    Palette.TextSecondary.Color,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                return;
+            }
+
+            // Reserve enough room for value labels above bars and category/caption text below.
+            var valueHeight = valueFont.Height + (int)Math.Round(4 * scale);
+            var valueGap = valueHeight + (int)Math.Round(8 * scale);
+            var tickHeight = tickFont.Height + (int)Math.Round(3 * scale);
+            var annotationHeight = tinyFont.Height + (int)Math.Round(2 * scale);
+            var labelGap = (int)Math.Round(2 * scale);
+            var labelHeight = tickHeight + labelGap + annotationHeight;
+            var bottomGap = (int)Math.Round(8 * scale);
+            var baseline = plot.Bottom - labelHeight - bottomGap;
+            var barArea = Math.Max((int)Math.Round(50 * scale), baseline - plot.Top - valueGap);
+            baseline = Math.Min(baseline, plot.Top + valueGap + barArea);
+            var slot = (float)plot.Width / points.Count;
+            var barWidth = Math.Clamp(slot * (twoSeries ? 0.26f : 0.42f), 12f, 90f);
+
+            using (var grid = new Pen(Color.FromArgb(233, 236, 243)))
+            {
+                g.DrawLine(grid, plot.Left, baseline, plot.Right, baseline);
+                g.DrawLine(grid, plot.Left, plot.Top + valueGap + barArea / 2f,
+                    plot.Right, plot.Top + valueGap + barArea / 2f);
+            }
+
+            for (var i = 0; i < points.Count; i++)
+            {
+                var point = points[i];
+                var center = plot.Left + slot * (i + 0.5f);
+                var primaryLeft = twoSeries ? center - barWidth - 4 : center - barWidth / 2;
+                // Even a zero category gets a small baseline mark so it is visibly zero, not missing.
+                var primaryHeight = (float)Math.Max(2,
+                    barArea * (double)Math.Max(0, point.Primary) / (double)max);
+                using (var brush = new SolidBrush(Palette.Primary.Color))
+                    g.FillRectangle(brush, primaryLeft, baseline - primaryHeight, barWidth, primaryHeight);
 
                 TextRenderer.DrawText(
-                    g, _chart.Subtitle, smallFont,
-                    new Rectangle(pad, pad + 18, textWidth, 16),
-                    Palette.TextSecondary.Color,
-                    TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
-                    TextFormatFlags.EndEllipsis);
+                    g, FormatValue(point.Primary, format), valueFont,
+                    new Rectangle((int)(primaryLeft - 10),
+                        Math.Max(plot.Top, (int)(baseline - primaryHeight - valueHeight)),
+                        (int)barWidth + 20, valueHeight),
+                    Palette.TextPrimary.Color,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Bottom |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
-                var points = _chart.Points;
-                if (points.Count == 0)
+                if (twoSeries)
                 {
+                    var secondaryLeft = center + 4;
+                    var secondaryHeight = (float)Math.Max(2,
+                        barArea * (double)Math.Max(0, point.Secondary) / (double)max);
+                    using (var brush = new SolidBrush(SecondaryBarColor))
+                        g.FillRectangle(brush, secondaryLeft, baseline - secondaryHeight,
+                            barWidth, secondaryHeight);
                     TextRenderer.DrawText(
-                        g, "No records in this period", smallFont,
-                        new Rectangle(pad, 48, textWidth, 30),
-                        Palette.TextSecondary.Color,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-                    return;
+                        g, FormatValue(point.Secondary, format), valueFont,
+                        new Rectangle((int)(secondaryLeft - 10),
+                            Math.Max(plot.Top, (int)(baseline - secondaryHeight - valueHeight)),
+                            (int)barWidth + 20, valueHeight),
+                        Palette.TextPrimary.Color,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.Bottom |
+                        TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
                 }
 
-                var max = points.Max(point => Math.Max(point.Primary, point.Secondary));
-                if (max <= 0)
-                    max = 1;
-
-                var top = pad + 40;
-                var available = Math.Max(20, Height - top - pad - 4);
-                var rowHeight = Math.Max(12, available / Math.Max(1, points.Count));
-                var labelWidth = (int)Math.Round(textWidth * 0.36);
-                var barLeft = pad + labelWidth + 4;
-                var barWidth = Math.Max(6, Width - barLeft - pad);
-
-                for (var i = 0; i < points.Count; i++)
+                var labelWidth = (int)Math.Max(60, slot - 12);
+                TextRenderer.DrawText(
+                    g, point.Label, tickFont,
+                    new Rectangle((int)(center - labelWidth / 2f), baseline + bottomGap,
+                        labelWidth, tickHeight),
+                    Palette.TextPrimary.Color,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Top |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
+                    TextFormatFlags.EndEllipsis);
+                if (!string.IsNullOrWhiteSpace(point.Annotation))
                 {
-                    var point = points[i];
-                    var rowTop = top + i * rowHeight;
                     TextRenderer.DrawText(
-                        g, point.Label, smallFont,
-                        new Rectangle(pad, rowTop, labelWidth, rowHeight),
-                        Palette.TextPrimary.Color,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                        g, point.Annotation, tinyFont,
+                        new Rectangle((int)(center - labelWidth / 2f),
+                            baseline + bottomGap + tickHeight + labelGap, labelWidth, annotationHeight),
+                        Palette.TextSecondary.Color,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.Top |
                         TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
                         TextFormatFlags.EndEllipsis);
-
-                    var primaryWidth = (int)Math.Round(
-                        barWidth * (double)Math.Max(0, point.Primary) / (double)max);
-                    var barHeight = Math.Max(3, (int)Math.Round(rowHeight * 0.52));
-                    var barTop = rowTop + (rowHeight - barHeight) / 2;
-                    using (var fill = new SolidBrush(Palette.Primary.Color))
-                        g.FillRectangle(fill, barLeft, barTop, primaryWidth, barHeight);
-
-                    if (point.Secondary > 0)
-                    {
-                        var secondaryWidth = (int)Math.Round(
-                            barWidth * (double)point.Secondary / (double)max);
-                        using var marker = new Pen(Color.FromArgb(120, 30, 64, 175), 1.5f);
-                        g.DrawLine(marker, barLeft + secondaryWidth, barTop - 1,
-                            barLeft + secondaryWidth, barTop + barHeight + 1);
-                    }
                 }
             }
-            finally
+        }
+
+        /// <summary>
+        /// A horizontal distribution: one row per bucket, a label on the left, a light track with a
+        /// blue bar, and the count on the right. A single-group chart has no redundant heading; a
+        /// chart with several groups keeps each one clearly separated. Nothing is paired across
+        /// groups, because purchase frequency and recency are not matching categories.
+        /// </summary>
+        private static void DrawDistribution(
+            Graphics g,
+            Rectangle plot,
+            IReadOnlyList<CrmSeriesPointDto> points,
+            Font groupFont,
+            Font tickFont,
+            Font valueFont,
+            Font tinyFont,
+            float scale)
+        {
+            var groups = points
+                .GroupBy(point => string.IsNullOrWhiteSpace(point.Group) ? "Customers" : point.Group)
+                .ToList();
+            var max = points.Max(point => Math.Max(0m, point.Primary));
+            if (max <= 0)
+                max = 1;
+
+            var singleGroup = groups.Count == 1;
+            var groupGap = singleGroup ? 0 : (int)Math.Round(18 * scale);
+            var headingHeight = singleGroup ? 0 : groupFont.Height + (int)Math.Round(6 * scale);
+            var groupHeight = (plot.Height - groupGap * (groups.Count - 1)) / Math.Max(1, groups.Count);
+            var labelWidth = Math.Clamp((int)(plot.Width * 0.32), (int)Math.Round(140 * scale), (int)Math.Round(250 * scale));
+            var valueWidth = (int)Math.Round(64 * scale);
+            var barLeft = plot.Left + labelWidth + (int)Math.Round(14 * scale);
+            var barWidth = Math.Max((int)Math.Round(40 * scale), plot.Width - labelWidth - valueWidth - (int)Math.Round(22 * scale));
+            var hasAnnotations = points.Any(point => !string.IsNullOrWhiteSpace(point.Annotation));
+            var y = plot.Top;
+
+            using var trackBrush = new SolidBrush(Color.FromArgb(237, 240, 247));
+            foreach (var group in groups)
             {
-                titleFont.Dispose();
-                smallFont.Dispose();
+                if (!singleGroup)
+                {
+                    TextRenderer.DrawText(
+                        g, group.Key, groupFont, new Rectangle(plot.Left, y, plot.Width, headingHeight),
+                        Palette.TextPrimary.Color,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                        TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                    y += headingHeight + 2;
+                }
+
+                var rows = group.ToList();
+                var available = groupHeight - headingHeight - (int)Math.Round(2 * scale);
+                var minimumRowHeight = hasAnnotations
+                    ? tickFont.Height + tinyFont.Height + (int)Math.Round(8 * scale)
+                    : tickFont.Height + (int)Math.Round(8 * scale);
+                var preferredMaximum = (int)Math.Round((hasAnnotations ? 56 : 40) * scale);
+                var rowHeight = Math.Max(minimumRowHeight,
+                    Math.Min(available / Math.Max(1, rows.Count), preferredMaximum));
+                y += Math.Max(0, (available - rowHeight * rows.Count) / 2);
+
+                foreach (var point in rows)
+                {
+                    var barHeight = Math.Max(6, (int)Math.Round(10 * scale));
+                    float barTop;
+                    if (hasAnnotations && rowHeight >= minimumRowHeight &&
+                        !string.IsNullOrWhiteSpace(point.Annotation))
+                    {
+                        var textLineGap = (int)Math.Round(2 * scale);
+                        var annotationTop = y + tickFont.Height + textLineGap;
+                        TextRenderer.DrawText(
+                            g, point.Label, tickFont,
+                            new Rectangle(plot.Left, y, labelWidth - 12, tickFont.Height + 2),
+                            Palette.TextPrimary.Color,
+                            TextFormatFlags.Left | TextFormatFlags.Top |
+                            TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
+                            TextFormatFlags.EndEllipsis);
+                        TextRenderer.DrawText(
+                            g, point.Annotation, tinyFont,
+                            new Rectangle(plot.Left, annotationTop, labelWidth - 12, tinyFont.Height + 2),
+                            Palette.TextSecondary.Color,
+                            TextFormatFlags.Left | TextFormatFlags.Top |
+                            TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
+                            TextFormatFlags.EndEllipsis);
+                        barTop = y + (rowHeight - barHeight) / 2f;
+                    }
+                    else
+                    {
+                        TextRenderer.DrawText(
+                            g, point.Label, tickFont,
+                            new Rectangle(plot.Left, y, labelWidth - 12, rowHeight),
+                            Palette.TextSecondary.Color,
+                            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                            TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
+                            TextFormatFlags.EndEllipsis);
+                        barTop = y + (rowHeight - barHeight) / 2f;
+                    }
+
+                    using (var track = RoundedRectangle(
+                               new RectangleF(barLeft, barTop, barWidth, barHeight), barHeight / 2f))
+                        g.FillPath(trackBrush, track);
+
+                    if (point.Primary > 0)
+                    {
+                        var width = Math.Max(
+                            3f, (float)(barWidth * (double)point.Primary / (double)max));
+                        using var brush = new SolidBrush(Palette.Primary.Color);
+                        using var bar = RoundedRectangle(
+                            new RectangleF(barLeft, barTop, width, barHeight), barHeight / 2f);
+                        g.FillPath(brush, bar);
+                    }
+
+                    TextRenderer.DrawText(
+                        g, FormatValue(point.Primary, "count"), valueFont,
+                        new Rectangle(plot.Right - valueWidth, y, valueWidth, rowHeight),
+                        Palette.TextPrimary.Color,
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter |
+                        TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                    y += rowHeight;
+                }
+
+                y += groupGap;
             }
+        }
+
+        private void DrawCentered(Graphics g, string text, Font font, int pad)
+        {
+            TextRenderer.DrawText(
+                g, text, font,
+                new Rectangle(pad, pad, Math.Max(1, Width - pad * 2), Math.Max(1, Height - pad * 2)),
+                Palette.TextSecondary.Color,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        }
+
+        private static int MeasureHeight(string text, Font font, int width, int maxLines)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return 0;
+
+            var measured = TextRenderer.MeasureText(
+                text, font, new Size(Math.Max(20, width), 400),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
+            return Math.Min(measured.Height + 2, font.Height * maxLines + 4);
+        }
+
+        private static string FormatValue(decimal value, string format) => format switch
+        {
+            "money" => value.ToString("C0", TenantCurrencyFormatter.Culture),
+            "points" => value.ToString("N0") + " pts",
+            _ => value.ToString("N0")
+        };
+    }
+
+    /// <summary>
+    /// The records behind one KPI card or graph. The grid is built by the page with its usual
+    /// ThreadFlow styling. Loading, empty and error states reuse the same header and Close footer,
+    /// and the dialog shrinks to the working area so the footer is always reachable.
+    /// </summary>
+    private sealed class InsightRecordsDialog : Form
+    {
+        private const int DialogWidth = 1040;
+        private const int DialogHeight = 600;
+
+        public InsightRecordsDialog(
+            string title,
+            string subtitle,
+            DataGridView grid,
+            string? noticeMessage)
+        {
+            DialogChrome.Prepare(this);
+            SuspendLayout();
+
+            var working = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 800);
+            var scale = DeviceDpi / 96f;
+            var availableWidth = Math.Max(480, (int)Math.Round(working.Width / scale) - 32);
+            var availableHeight = Math.Max(360, (int)Math.Round(working.Height / scale) - 32);
+            var width = Math.Min(DialogWidth, availableWidth);
+            var height = Math.Min(DialogHeight, availableHeight);
+
+            var inner = width - DialogChrome.Pad * 2;
+            var gridTop = DialogChrome.HeaderHeight + 16;
+            var buttonTop = height - DialogChrome.Pad - DialogChrome.ButtonHeight;
+
+            ClientSize = new Size(width, height);
+            Text = title;
+
+            Controls.Add(DialogChrome.CreateHeader(this, title, subtitle, width));
+
+            grid.Location = new Point(DialogChrome.Pad, gridTop);
+            grid.Size = new Size(inner, Math.Max(120, buttonTop - gridTop - 16));
+            grid.Anchor =
+                AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            Controls.Add(grid);
+
+            if (noticeMessage is not null)
+            {
+                grid.Visible = false;
+                var notice = new Label
+                {
+                    Text = noticeMessage,
+                    Font = DialogChrome.SubtitleFont,
+                    ForeColor = DialogChrome.MutedColor,
+                    BackColor = Color.White,
+                    AutoSize = false,
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Location = grid.Location,
+                    Size = grid.Size,
+                    Anchor = AnchorStyles.Top | AnchorStyles.Bottom |
+                        AnchorStyles.Left | AnchorStyles.Right
+                };
+                Controls.Add(notice);
+                notice.BringToFront();
+            }
+
+            var close = new DialogButton("Close", primary: true)
+            {
+                Location = new Point(width - DialogChrome.Pad - 110, buttonTop),
+                Size = new Size(110, DialogChrome.ButtonHeight),
+                DialogResult = DialogResult.Cancel
+            };
+            Controls.Add(close);
+            CancelButton = close;
+
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ResumeLayout(false);
+            PerformLayout();
         }
     }
 }
