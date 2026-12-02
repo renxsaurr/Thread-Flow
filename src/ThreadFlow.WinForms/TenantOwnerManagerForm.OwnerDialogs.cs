@@ -995,9 +995,8 @@ public sealed partial class TenantOwnerManagerForm
     }
 
     /// <summary>
-    /// One CRM graph. The control picks its own drawing style from the data: a dated time series
-    /// with spaced date labels, a category comparison with a legend, or two separate
-    /// distributions. Clicking the card opens the records behind it.
+    /// CRM graph control. It draws several chart styles with GDI+ and opens the underlying records
+    /// when a chart is selected.
     /// </summary>
     /// <summary>White-backed scrollbar painted over the themed native scrollbar gutter.</summary>
     private sealed class ChartsScrollGutter : Control
@@ -1125,14 +1124,14 @@ public sealed partial class TenantOwnerManagerForm
                 Math.Clamp(offset, 0, Math.Max(0, _contentHeight - _viewportHeight)));
     }
 
-    private sealed class InsightChart : Control
+    private sealed class BiChartControl : Control
     {
         private static readonly Color SecondaryBarColor = Color.FromArgb(129, 158, 240);
 
         private CrmChartDto? _chart;
         private bool _selected;
 
-        public InsightChart()
+        public BiChartControl()
         {
             SetStyle(
                 ControlStyles.UserPaint |
@@ -1247,15 +1246,28 @@ public sealed partial class TenantOwnerManagerForm
                 y += subtitleHeight + (int)Math.Round(8 * scale);
             }
 
-            var points = _chart.Points;
+            var chartKind = _chart.Key switch
+            {
+                "new-customers" => "line",
+                "first-time" => "donut",
+                "loyalty-points" => "stacked-columns",
+                "interactions" => "grouped-columns",
+                _ => _chart.Kind
+            };
+            var points = string.Equals(_chart.Key, "interactions", StringComparison.OrdinalIgnoreCase)
+                ? _chart.Points.Select(point => point with
+                    { Primary = Math.Max(0m, point.Primary - point.Secondary) }).ToList()
+                : _chart.Points;
             if (points.Count == 0)
             {
                 DrawCentered(g, "No records in this period.", bodyFont, pad);
                 return;
             }
 
-            var twoSeries = !string.IsNullOrWhiteSpace(_chart.SecondaryLabel) &&
-                !string.Equals(_chart.Kind, "distribution", StringComparison.OrdinalIgnoreCase);
+            var twoSeries = string.Equals(chartKind, "stacked-columns", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(chartKind, "grouped-columns", StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrWhiteSpace(_chart.SecondaryLabel) &&
+                 !string.Equals(chartKind, "distribution", StringComparison.OrdinalIgnoreCase));
             // Only a real two-series comparison gets a legend; a single series is named in the title.
             if (twoSeries)
             {
@@ -1264,7 +1276,8 @@ public sealed partial class TenantOwnerManagerForm
                 var x = pad;
                 foreach (var item in new (Color Color, string Label)[]
                          {
-                             (Palette.Primary.Color, _chart.PrimaryLabel),
+                             (Palette.Primary.Color,
+                                 _chart.Key == "interactions" ? "Open" : _chart.PrimaryLabel),
                              (SecondaryBarColor, _chart.SecondaryLabel)
                          })
                 {
@@ -1289,17 +1302,301 @@ public sealed partial class TenantOwnerManagerForm
                 Math.Max((int)Math.Round(48 * scale), Height - y - pad - (int)Math.Round(12 * scale)));
             var format = _chart.ValueFormat;
 
-            if (string.Equals(_chart.Kind, "distribution", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(chartKind, "distribution", StringComparison.OrdinalIgnoreCase))
             {
                 DrawDistribution(g, plot, points, groupFont, tickFont, valueFont, tinyFont, scale);
             }
-            else if (string.Equals(_chart.Kind, "time", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(chartKind, "line", StringComparison.OrdinalIgnoreCase))
+            {
+                DrawLineSeries(g, plot, points, tickFont, valueFont, tinyFont, format, scale);
+            }
+            else if (string.Equals(chartKind, "donut", StringComparison.OrdinalIgnoreCase))
+            {
+                DrawDonut(g, plot, points, tickFont, valueFont, tinyFont, format, scale);
+            }
+            else if (string.Equals(chartKind, "stacked-columns", StringComparison.OrdinalIgnoreCase))
+            {
+                DrawStackedColumns(g, plot, points, tickFont, tinyFont, format, scale);
+            }
+            else if (string.Equals(chartKind, "grouped-columns", StringComparison.OrdinalIgnoreCase))
+            {
+                DrawCategories(g, plot, points, true, tickFont, valueFont, tinyFont, format, scale);
+            }
+            else if (string.Equals(chartKind, "time", StringComparison.OrdinalIgnoreCase))
             {
                 DrawTimeSeries(g, plot, points, twoSeries, tickFont, valueFont, format, scale);
             }
             else
             {
                 DrawCategories(g, plot, points, twoSeries, tickFont, valueFont, tinyFont, format, scale);
+            }
+        }
+
+        private static void DrawLineSeries(
+            Graphics g,
+            Rectangle plot,
+            IReadOnlyList<CrmSeriesPointDto> points,
+            Font tickFont,
+            Font valueFont,
+            Font tinyFont,
+            string format,
+            float scale)
+        {
+            var max = points.Max(point => Math.Max(0m, point.Primary));
+            if (max <= 0)
+            {
+                TextRenderer.DrawText(g, "No customer profiles in this period.", tickFont, plot,
+                    Palette.TextSecondary.Color,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                return;
+            }
+
+            var axisWidth = (int)Math.Round(42 * scale);
+            var dateHeight = tickFont.Height + (int)Math.Round(5 * scale);
+            var plotArea = Rectangle.FromLTRB(
+                plot.Left + axisWidth, plot.Top + valueFont.Height + (int)Math.Round(8 * scale),
+                plot.Right, plot.Bottom - dateHeight - (int)Math.Round(8 * scale));
+            if (plotArea.Width <= 0 || plotArea.Height <= 0)
+                return;
+
+            using var gridPen = new Pen(Color.FromArgb(231, 235, 243));
+            using var linePen = new Pen(Palette.Primary.Color, Math.Max(2f, 2.5f * scale))
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round
+            };
+            var maxLabel = FormatValue(max, format);
+            var midLabel = FormatValue(max / 2m, format);
+            foreach (var fraction in new[] { 0f, 0.5f, 1f })
+            {
+                var y = plotArea.Bottom - plotArea.Height * fraction;
+                g.DrawLine(gridPen, plotArea.Left, y, plotArea.Right, y);
+                var value = fraction switch
+                {
+                    0f => "0",
+                    0.5f => midLabel,
+                    _ => maxLabel
+                };
+                TextRenderer.DrawText(g, value, tinyFont,
+                    new Rectangle(plot.Left, (int)y - tinyFont.Height / 2, axisWidth - 6, tinyFont.Height + 2),
+                    Palette.TextSecondary.Color,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            }
+
+            var coordinates = new PointF[points.Count];
+            for (var i = 0; i < points.Count; i++)
+            {
+                var x = points.Count == 1
+                    ? plotArea.Left + plotArea.Width / 2f
+                    : plotArea.Left + plotArea.Width * i / (points.Count - 1f);
+                var y = plotArea.Bottom - plotArea.Height * (float)(points[i].Primary / max);
+                coordinates[i] = new PointF(x, y);
+            }
+
+            if (coordinates.Length > 1)
+                g.DrawLines(linePen, coordinates);
+
+            var markerSize = Math.Max(5f, 7f * scale);
+            using var markerBrush = new SolidBrush(Palette.Primary.Color);
+            using var markerOutline = new Pen(Color.White, Math.Max(1f, scale));
+            foreach (var point in coordinates)
+            {
+                var marker = new RectangleF(point.X - markerSize / 2, point.Y - markerSize / 2,
+                    markerSize, markerSize);
+                g.FillEllipse(markerBrush, marker);
+                g.DrawEllipse(markerOutline, marker);
+            }
+
+            var minLabelWidth = 86f * scale;
+            var every = Math.Max(1, (int)Math.Ceiling(points.Count /
+                Math.Max(2.0, plotArea.Width / minLabelWidth)));
+            for (var i = 0; i < points.Count; i += every)
+            {
+                var labelWidth = (int)Math.Min(plotArea.Width,
+                    Math.Max(64 * scale, plotArea.Width /
+                        (float)Math.Max(1, (points.Count - 1) / every + 1)));
+                var x = (int)coordinates[i].X;
+                var labelLeft = Math.Clamp(x - labelWidth / 2, plotArea.Left, plotArea.Right - labelWidth);
+                TextRenderer.DrawText(g, points[i].Label, tickFont,
+                    new Rectangle(labelLeft, plotArea.Bottom + (int)Math.Round(6 * scale),
+                        labelWidth, dateHeight),
+                    Palette.TextSecondary.Color,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Top |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            }
+        }
+
+        private static void DrawDonut(
+            Graphics g,
+            Rectangle plot,
+            IReadOnlyList<CrmSeriesPointDto> points,
+            Font tickFont,
+            Font valueFont,
+            Font tinyFont,
+            string format,
+            float scale)
+        {
+            var positivePoints = points.Where(point => point.Primary > 0).ToList();
+            var total = positivePoints.Sum(point => point.Primary);
+            var diameter = Math.Min(plot.Height - (int)Math.Round(8 * scale),
+                (int)(plot.Width * 0.48f));
+            diameter = Math.Max((int)Math.Round(90 * scale), diameter);
+            diameter = Math.Min(diameter, plot.Height);
+            var donut = new Rectangle(plot.Left + (int)Math.Round(8 * scale),
+                plot.Top + Math.Max(0, (plot.Height - diameter) / 2), diameter, diameter);
+            var colors = new[] { Palette.Primary.Color, SecondaryBarColor, BrandTints.iceBlue.Color,
+                BrandTints.powderBlue.Color };
+
+            if (total > 0)
+            {
+                var startAngle = -90f;
+                for (var i = 0; i < points.Count; i++)
+                {
+                    if (points[i].Primary <= 0)
+                        continue;
+                    var sweep = (float)(360d * (double)(points[i].Primary / total));
+                    using var brush = new SolidBrush(colors[i % colors.Length]);
+                    g.FillPie(brush, donut, startAngle, sweep);
+                    startAngle += sweep;
+                }
+
+                var holeInset = (int)(diameter * 0.31f);
+                var hole = Rectangle.Inflate(donut, -holeInset, -holeInset);
+                using var holeBrush = new SolidBrush(Color.White);
+                g.FillEllipse(holeBrush, hole);
+                var centerValue = new Rectangle(hole.Left, hole.Top + hole.Height / 2 - valueFont.Height,
+                    hole.Width, valueFont.Height + 2);
+                TextRenderer.DrawText(g, FormatValue(total, format), valueFont, centerValue,
+                    Palette.TextPrimary.Color,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+                var centerCaption = new Rectangle(hole.Left, centerValue.Bottom, hole.Width,
+                    tinyFont.Height + 2);
+                TextRenderer.DrawText(g, "customers", tinyFont, centerCaption,
+                    Palette.TextSecondary.Color,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            }
+            else
+            {
+                using var emptyPen = new Pen(Color.FromArgb(230, 235, 244),
+                    Math.Max(12f, diameter * 0.22f));
+                var inset = (int)(emptyPen.Width / 2);
+                g.DrawEllipse(emptyPen, Rectangle.Inflate(donut, -inset, -inset));
+            }
+
+            var legendX = donut.Right + (int)Math.Round(24 * scale);
+            var legendWidth = Math.Max(1, plot.Right - legendX);
+            var rowHeight = Math.Max(tickFont.Height + tinyFont.Height + (int)Math.Round(14 * scale),
+                plot.Height / Math.Max(1, points.Count));
+            var legendY = plot.Top + Math.Max(0, (plot.Height - rowHeight * points.Count) / 2);
+            for (var i = 0; i < points.Count; i++)
+            {
+                var point = points[i];
+                var swatch = (int)Math.Round(10 * scale);
+                using (var brush = new SolidBrush(colors[i % colors.Length]))
+                    g.FillRectangle(brush, legendX, legendY + (int)Math.Round(4 * scale), swatch, swatch);
+
+                var labelRect = new Rectangle(legendX + swatch + (int)Math.Round(10 * scale),
+                    legendY, Math.Max(1, legendWidth - swatch - (int)Math.Round(10 * scale)),
+                    tickFont.Height + 3);
+                TextRenderer.DrawText(g, point.Label, tickFont, labelRect,
+                    Palette.TextPrimary.Color,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+                var details = $"{FormatValue(point.Primary, format)}  ·  {point.Annotation}".TrimEnd(' ', '·');
+                TextRenderer.DrawText(g, details, tinyFont,
+                    new Rectangle(labelRect.Left, labelRect.Bottom + (int)Math.Round(2 * scale),
+                        labelRect.Width, tinyFont.Height + 3),
+                    Palette.TextSecondary.Color,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+                legendY += rowHeight;
+            }
+        }
+
+        private static void DrawStackedColumns(
+            Graphics g,
+            Rectangle plot,
+            IReadOnlyList<CrmSeriesPointDto> points,
+            Font tickFont,
+            Font tinyFont,
+            string format,
+            float scale)
+        {
+            var max = points.Max(point => Math.Max(0m, point.Primary + point.Secondary));
+            if (max <= 0)
+            {
+                TextRenderer.DrawText(g, "No loyalty point activity in this period.", tickFont, plot,
+                    Palette.TextSecondary.Color,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                return;
+            }
+
+            var axisWidth = (int)Math.Round(46 * scale);
+            var dateHeight = tickFont.Height + (int)Math.Round(5 * scale);
+            var plotArea = Rectangle.FromLTRB(plot.Left + axisWidth,
+                plot.Top + (int)Math.Round(4 * scale), plot.Right,
+                plot.Bottom - dateHeight - (int)Math.Round(8 * scale));
+            if (plotArea.Width <= 0 || plotArea.Height <= 0)
+                return;
+
+            using var gridPen = new Pen(Color.FromArgb(231, 235, 243));
+            foreach (var fraction in new[] { 0f, 0.5f, 1f })
+            {
+                var y = plotArea.Bottom - plotArea.Height * fraction;
+                g.DrawLine(gridPen, plotArea.Left, y, plotArea.Right, y);
+                var tickValue = max * (decimal)fraction;
+                var tickLabel = format == "points" ? tickValue.ToString("N0") : FormatValue(tickValue, format);
+                TextRenderer.DrawText(g, tickLabel, tinyFont,
+                    new Rectangle(plot.Left, (int)y - tinyFont.Height / 2,
+                        axisWidth - 5, tinyFont.Height + 2),
+                    Palette.TextSecondary.Color,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            }
+
+            var slot = (float)plotArea.Width / points.Count;
+            var barWidth = Math.Clamp(slot * 0.58f, 4f * scale, 28f * scale);
+            for (var i = 0; i < points.Count; i++)
+            {
+                var point = points[i];
+                var center = plotArea.Left + slot * (i + 0.5f);
+                var primaryHeight = (float)(plotArea.Height * (double)(point.Primary / max));
+                var secondaryHeight = (float)(plotArea.Height * (double)(point.Secondary / max));
+                var x = center - barWidth / 2;
+                if (primaryHeight > 0)
+                {
+                    using var primaryBrush = new SolidBrush(Palette.Primary.Color);
+                    g.FillRectangle(primaryBrush,
+                        new RectangleF(x, plotArea.Bottom - primaryHeight, barWidth, primaryHeight));
+                }
+                if (secondaryHeight > 0)
+                {
+                    using var secondaryBrush = new SolidBrush(SecondaryBarColor);
+                    g.FillRectangle(secondaryBrush,
+                        new RectangleF(x, plotArea.Bottom - primaryHeight - secondaryHeight,
+                            barWidth, secondaryHeight));
+                }
+            }
+
+            var minLabelWidth = 84f * scale;
+            var every = Math.Max(1, (int)Math.Ceiling(points.Count /
+                Math.Max(2.0, plotArea.Width / minLabelWidth)));
+            for (var i = 0; i < points.Count; i += every)
+            {
+                var labelWidth = (int)Math.Min(plotArea.Width,
+                    Math.Max(58 * scale, slot * every));
+                var center = (int)(plotArea.Left + slot * (i + 0.5f));
+                var labelLeft = Math.Clamp(center - labelWidth / 2, plotArea.Left, plotArea.Right - labelWidth);
+                TextRenderer.DrawText(g, points[i].Label, tickFont,
+                    new Rectangle(labelLeft, plotArea.Bottom + (int)Math.Round(6 * scale),
+                        labelWidth, dateHeight),
+                    Palette.TextSecondary.Color,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Top |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
             }
         }
 
@@ -1371,11 +1668,13 @@ public sealed partial class TenantOwnerManagerForm
             var every = Math.Max(1, (int)Math.Ceiling(points.Count / Math.Max(2.0, plot.Width / minLabelWidth)));
             for (var i = 0; i < points.Count; i += every)
             {
-                var slotWidth = (int)Math.Max(64 * scale, slot * Math.Max(1, every));
+                var slotWidth = (int)Math.Min(plot.Width,
+                    Math.Max(64 * scale, slot * Math.Max(1, every)));
                 var center = (int)(plot.Left + slot * (i + 0.5f));
+                var labelLeft = Math.Clamp(center - slotWidth / 2, plot.Left, plot.Right - slotWidth);
                 TextRenderer.DrawText(
                     g, points[i].Label, tickFont,
-                    new Rectangle(center - slotWidth / 2, baseline + dateGap, slotWidth, labelHeight),
+                    new Rectangle(labelLeft, baseline + dateGap, slotWidth, labelHeight),
                     Palette.TextSecondary.Color,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.Top |
                     TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |

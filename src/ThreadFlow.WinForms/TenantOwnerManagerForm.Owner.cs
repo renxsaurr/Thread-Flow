@@ -88,12 +88,6 @@ public sealed partial class TenantOwnerManagerForm
     private readonly ChartsScrollGutter _chartsScrollGutter = new();
     private readonly TableLayoutPanel _insightsFilters = new();
     private readonly InsightsViewSwitch _insightsViewSwitch = new();
-    private readonly Label _acquisitionHeading = new();
-    private readonly Label _acquisitionCaption = new();
-    private readonly Label _behaviourHeading = new();
-    private readonly Label _behaviourCaption = new();
-    private readonly Label _loyaltyHeading = new();
-    private readonly Label _loyaltyCaption = new();
     private readonly Label _chartsScope = new();
     private readonly Label _chartsStatus = new();
     private readonly DateField _insightsFrom = new();
@@ -108,7 +102,7 @@ public sealed partial class TenantOwnerManagerForm
     private readonly Dictionary<string, StatTile> _insightTiles = [];
     private readonly List<(string Key, StatTile Tile)> _insightTileOrder = [];
     private Control[] _insightsContentControls = [];
-    private readonly List<InsightChart> _insightCharts = [];
+    private readonly List<BiChartControl> _insightCharts = [];
     private bool _insightsArranging;
     private bool? _insightsFiltersNarrow;
 
@@ -737,16 +731,9 @@ public sealed partial class TenantOwnerManagerForm
         _chartsScope.TextAlign = ContentAlignment.MiddleLeft;
         _chartsCanvas.Controls.Add(_chartsScope);
 
-        AddChartGroupHeading(_acquisitionHeading, _acquisitionCaption,
-            "Acquisition and return", "Are new profiles turning into repeat buyers?");
-        AddChartGroupHeading(_behaviourHeading, _behaviourCaption,
-            "Buying behaviour", "How often customers buy, how recently, and which groups spend.");
-        AddChartGroupHeading(_loyaltyHeading, _loyaltyCaption,
-            "Loyalty and service", "Reward activity and what customers tell you.");
-
         for (var i = 0; i < InsightChartOrder.Length; i++)
         {
-            var chart = new InsightChart();
+            var chart = new BiChartControl();
             chart.ChartSelected += (_, key) =>
             {
                 SelectInsightCard(key);
@@ -765,27 +752,6 @@ public sealed partial class TenantOwnerManagerForm
             .. _insightsContentControls, _insightsScroll, _chartsScrollGutter, _insightsViewSwitch
         ];
         SetInsightsMode(InsightsMode.Insights);
-    }
-
-    /// <summary>A group title and its one-line explanation, sitting above its charts.</summary>
-    private void AddChartGroupHeading(
-        Label heading, Label caption, string title, string detail)
-    {
-        heading.Text = title;
-        heading.Font = SectionFont;
-        heading.ForeColor = Palette.TextPrimary.Color;
-        heading.BackColor = Color.Transparent;
-        heading.AutoSize = false;
-        heading.TextAlign = ContentAlignment.MiddleLeft;
-
-        caption.Text = detail;
-        caption.Font = SubtitleFont;
-        caption.ForeColor = Palette.TextSecondary.Color;
-        caption.BackColor = Color.Transparent;
-        caption.AutoSize = false;
-        caption.TextAlign = ContentAlignment.TopLeft;
-
-        _chartsCanvas.Controls.AddRange([heading, caption]);
     }
 
     /// <summary>
@@ -911,9 +877,8 @@ public sealed partial class TenantOwnerManagerForm
         InsightsLabelRowHeight * 2 + InsightsFieldRowHeight * 2 + 12;
 
     /// <summary>
-    /// Lays out whichever view is active. Both canvases keep the same content width, reserve a
-    /// vertical scrollbar gutter, and wrap the KPI cards as the window narrows. The charts use a
-    /// single full-width column so every axis and value has room.
+    /// Lays out the reporting controls and a responsive 2-by-3 desktop chart grid, collapsing to
+    /// two or one columns as the page narrows.
     /// </summary>
     private void ArrangeInsightsPage()
     {
@@ -979,19 +944,8 @@ public sealed partial class TenantOwnerManagerForm
             // ---- Charts view ----
             y = 0;
             _chartsScope.SetBounds(0, y, chartWidth, S(36));
-            y += S(52);
-
-            y = ArrangeChartGroup(_acquisitionHeading, _acquisitionCaption, y, chartWidth);
-            y = ArrangeChartCards(y, chartWidth, [0], S(380));
-            y = ArrangeChartCards(y, chartWidth, [1], S(360));
-
-            y = ArrangeChartGroup(_behaviourHeading, _behaviourCaption, y, chartWidth);
-            y = ArrangeChartCards(y, chartWidth, [2], S(300));
-            y = ArrangeChartCards(y, chartWidth, [3], S(300));
-
-            y = ArrangeChartGroup(_loyaltyHeading, _loyaltyCaption, y, chartWidth);
-            y = ArrangeChartCards(y, chartWidth, [4], S(380));
-            y = ArrangeChartCards(y, chartWidth, [5], S(360));
+            y += S(48);
+            y = ArrangeChartGrid(y, chartWidth);
 
             _chartsStatus.SetBounds(0, y, chartWidth, S(30));
             y += S(44);
@@ -1011,28 +965,29 @@ public sealed partial class TenantOwnerManagerForm
         }
     }
 
-    private int ArrangeChartGroup(Label heading, Label caption, int top, int width)
+    /// <summary>Six balanced cards: three columns by two rows on a desktop-sized page.</summary>
+    private int ArrangeChartGrid(int top, int width)
     {
         var scale = DeviceDpi / 96f;
         int S(int value) => (int)Math.Round(value * scale);
 
-        heading.SetBounds(0, top, width, S(26));
-        caption.SetBounds(0, top + S(30), width, S(20));
-        return top + S(62);
-    }
-
-    /// <summary>One full-width chart card, with breathing room before the next one.</summary>
-    private int ArrangeChartCards(int top, int width, int[] indexes, int height)
-    {
-        var gap = (int)Math.Round(18 * DeviceDpi / 96f);
-        var y = top;
-        foreach (var index in indexes)
+        var columns = width >= S(1100) ? 3 : width >= S(700) ? 2 : 1;
+        var gap = S(14);
+        var cardHeight = S(330);
+        var cardWidth = Math.Max(1, (width - gap * (columns - 1)) / columns);
+        for (var index = 0; index < _insightCharts.Count; index++)
         {
-            _insightCharts[index].SetBounds(0, y, width, height);
-            y += height + gap;
+            var row = index / columns;
+            var column = index % columns;
+            _insightCharts[index].SetBounds(
+                column * (cardWidth + gap),
+                top + row * (cardHeight + gap),
+                column == columns - 1 ? width - column * (cardWidth + gap) : cardWidth,
+                cardHeight);
         }
 
-        return y;
+        var rows = (_insightCharts.Count + columns - 1) / columns;
+        return top + rows * cardHeight + Math.Max(0, rows - 1) * gap;
     }
 
     private void UpdateChartsScrollGutter()
