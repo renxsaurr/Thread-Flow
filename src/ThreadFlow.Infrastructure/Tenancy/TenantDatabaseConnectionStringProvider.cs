@@ -16,9 +16,9 @@ public sealed class TenantDatabaseConnectionStringProvider(
         }
 
         var serverConnectionString = configuration
-            .GetConnectionString("TenantServer")
+            .GetConnectionString(currentTenant.ConnectionStringName)
             ?? throw new InvalidOperationException(
-                "Connection string 'TenantServer' is not configured.");
+                $"Tenant SQL Server connection '{currentTenant.ConnectionStringName}' is not configured.");
 
         var connectionString = new SqlConnectionStringBuilder(serverConnectionString)
         {

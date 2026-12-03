@@ -163,7 +163,7 @@ public sealed class PlatformAdminForm : Form
         _title.Location = new Point(ContentLeft, 24);
         _title.Size = new Size(360, 34);
 
-        _subtitle.Text = "Review, approve, or reject incoming applications.";
+        _subtitle.Text = "Review incoming applications.";
         _subtitle.Font = SubtitleFont;
         _subtitle.ForeColor = Palette.TextSecondary.Color;
         _subtitle.BackColor = Color.Transparent;
@@ -817,7 +817,7 @@ public sealed class PlatformAdminForm : Form
         _navApplications.Active = true;
         _navAudit.Active = false;
         _title.Text = "Company plan applications";
-        _subtitle.Text = "Review new applications or view past decisions.";
+        _subtitle.Text = "Review applications and past decisions.";
         _gridCard.Visible = true;
         _auditGridCard.Visible = false;
         _applicationFilter.Visible = true;
@@ -1038,7 +1038,7 @@ public sealed class PlatformAdminForm : Form
             : showAll
                 ? $"Showing {visibleApplications.Count} application(s). Double-click a row for full details."
                 : visibleApplications.Count == 0
-                    ? "No applications need review. Choose All applications to see past decisions."
+                    ? "No applications need review. Choose All applications for past decisions."
                     : $"{visibleApplications.Count} application(s) need review. Double-click a row for full details.";
         RefreshHint();
         UpdateApplicationActions();

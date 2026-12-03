@@ -18,6 +18,7 @@ namespace ThreadFlow.Api.Controllers;
 /// </summary>
 [ApiController]
 [Authorize(Roles = ThreadFlowRoles.Manufacturing)]
+[RequireSmallTenantPlan]
 [Route("api/manufacturing")]
 public sealed class ManufacturingController(
     TenantDbContext db,

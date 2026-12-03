@@ -504,14 +504,14 @@ public sealed partial class ManufacturingForm : Form
         if (page == ManufacturingPage.Recipes)
         {
             _title.Text = "Product recipes";
-            _subtitle.Text = "Materials and quantities needed to make one finished product.";
+            _subtitle.Text = "Materials and quantities for one finished product.";
             _search.PlaceholderText = "Search recipes";
             _search.SetSearchText(_recipeSearchText);
         }
         else
         {
             _title.Text = "Production orders";
-            _subtitle.Text = "Plan output, request materials and record what was actually made.";
+            _subtitle.Text = "Plan output, request materials, record production.";
             _search.PlaceholderText = "Search production orders";
             _search.SetSearchText(_orderSearchText);
         }
@@ -617,7 +617,7 @@ public sealed partial class ManufacturingForm : Form
             ? "No available branch was found for this account."
             : rows.Count == 0
                 ? "No recipes yet. Choose New recipe to define the first one."
-                : $"{rows.Count} recipe(s) with {recipeLines} material line(s). Orders keep the recipe they were created with.";
+                : $"{rows.Count} recipe(s) · {recipeLines} material line(s). Orders keep their recipe.";
     }
 
     private void BindOrders(Guid? selectId = null)
@@ -655,7 +655,7 @@ public sealed partial class ManufacturingForm : Form
             ? "No available branch was found for this account."
             : rows.Count == 0
                 ? "No production orders yet. Choose New production order to plan output."
-                : $"Showing {rows.Count} production order(s) at {_selectedBranch.Name}. Select an order to use its actions; only the actual output is added to stock.";
+                : $"{rows.Count} order(s). Only actual output is added to stock.";
     }
 
     private static string DescribeMaterials(ProductionOrderDto order) =>
@@ -676,6 +676,17 @@ public sealed partial class ManufacturingForm : Form
 
     private static string Units(int quantity) => quantity == 1 ? "1 unit" : $"{quantity:N0} units";
 
+    private static string FormatMaterialQuantity(decimal quantity, string? unit) =>
+        string.IsNullOrWhiteSpace(unit) ? $"{quantity:N3}" : $"{quantity:N3} {unit}";
+
+    private static string FormatMaterialTotals(IEnumerable<ProductionOrderRequirementDto> requirements,
+        Func<ProductionOrderRequirementDto, decimal> quantity)
+    {
+        var totals = requirements.GroupBy(requirement => requirement.UnitOfMeasure, StringComparer.OrdinalIgnoreCase)
+            .Select(group => FormatMaterialQuantity(group.Sum(quantity), group.Key));
+        return string.Join(", ", totals);
+    }
+
     private static string DisplayStatus(ProductionOrderDto order)
     {
         if (order.Status is "Completed" or "Cancelled")
@@ -684,18 +695,15 @@ public sealed partial class ManufacturingForm : Form
         if (order.MaterialRequest is not { } request)
             return order.Status;
 
-        if (request.Status == "Cancelled")
-            return "Materials cancelled";
-        if (request.QuantityRequested > 0 && request.QuantityIssued >= request.QuantityRequested)
-            return "Materials issued";
-        if (request.QuantityIssued > 0)
-            return "Partially issued";
-        if (request.QuantityRequested > 0 && request.QuantityReserved >= request.QuantityRequested)
-            return "Reserved";
-        if (request.QuantityReserved > 0)
-            return "Partially reserved";
-
-        return "Requested";
+        return request.Status switch
+        {
+            "Cancelled" => "Materials cancelled",
+            "Issued" => "Materials issued",
+            "PartiallyIssued" => "Partially issued",
+            "Reserved" => "Reserved",
+            "PartiallyReserved" => "Partially reserved",
+            _ => "Requested"
+        };
     }
 
     private ProductRecipeDto? CurrentRecipe() =>
@@ -710,7 +718,7 @@ public sealed partial class ManufacturingForm : Form
     {
         var order = CurrentOrder();
         var status = order is null ? null : DisplayStatus(order);
-        var issued = order?.MaterialRequest is { } request && request.QuantityIssued > request.QuantityReturned;
+        var issued = order?.Requirements.Any(requirement => requirement.QuantityIssued > requirement.QuantityReturned) == true;
 
         _viewOrder.Enabled = order is not null;
 
@@ -742,7 +750,7 @@ public sealed partial class ManufacturingForm : Form
             : _products.Where(product => product.Id == existing.ProductId).ToList();
         if (productChoices.Count == 0)
         {
-            MessageBox.Show(this, "Every active finished product already has a recipe. Edit an existing recipe instead.",
+            MessageBox.Show(this, "Every active product already has a recipe. Edit that recipe instead.",
                 "Recipe", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
@@ -750,7 +758,7 @@ public sealed partial class ManufacturingForm : Form
         var materialChoices = _materials.Where(material => material.IsActive).OrderBy(material => material.Name).ToList();
         if (materialChoices.Count == 0)
         {
-            MessageBox.Show(this, "No raw materials exist yet. Ask Inventory/Purchasing to add materials first.",
+            MessageBox.Show(this, "No raw materials yet. Ask Inventory/Purchasing to add them.",
                 "Recipe", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
@@ -771,6 +779,15 @@ public sealed partial class ManufacturingForm : Form
             Value = 1,
             ThousandsSeparator = true
         };
+        Label? quantityCaption = null;
+        void UpdateQuantityCaption()
+        {
+            if (quantityCaption is null) return;
+            var unit = (material.SelectedItem as MaterialChoice)?.Source.UnitOfMeasure;
+            quantityCaption.Text = unit is null
+                ? "Quantity per finished unit *"
+                : $"Quantity per finished unit ({unit}) *";
+        }
 
         var rows = new BindingList<RecipeLineEditRow>(
             (existing?.Lines ?? []).Select(line =>
@@ -780,8 +797,7 @@ public sealed partial class ManufacturingForm : Form
         StyleGrid(grid);
         AddGridColumn(grid, nameof(RecipeLineEditRow.Sku), "SKU", 100);
         AddGridColumn(grid, nameof(RecipeLineEditRow.Material), "Material", 220, wrap: true);
-        AddGridColumn(grid, nameof(RecipeLineEditRow.Quantity), "Quantity per unit", 130, format: "N3", right: true);
-        AddGridColumn(grid, nameof(RecipeLineEditRow.Unit), "Unit", 80);
+        AddGridColumn(grid, nameof(RecipeLineEditRow.Quantity), "Quantity per unit", 160, right: true);
         void Bind() { grid.DataSource = null; grid.DataSource = rows; }
         grid.DataSource = rows;
 
@@ -814,7 +830,7 @@ public sealed partial class ManufacturingForm : Form
         fields.Height = FieldRowHeight;
 
         // The material line docks under the fields, so nothing overlaps inside the card body.
-        // The material picker gets the larger share so long "SKU — name (unit)" labels stay readable.
+        // The material picker gets the larger share so material names and units remain readable.
         var lineFields = new TableLayoutPanel
         {
             ColumnCount = 2,
@@ -826,8 +842,12 @@ public sealed partial class ManufacturingForm : Form
         lineFields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
         lineFields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
         lineFields.RowStyles.Add(new RowStyle(SizeType.Absolute, FieldRowHeight));
+        var quantityField = MakeField("Quantity per finished unit", quantity, true);
+        quantityCaption = quantityField.Controls.OfType<Label>().FirstOrDefault();
+        UpdateQuantityCaption();
+        material.SelectedIndexChanged += (_, _) => UpdateQuantityCaption();
         AddField(lineFields, MakeField("Raw material", material, true), 0, 0);
-        AddField(lineFields, MakeField("Quantity per finished unit", quantity, true), 1, 0);
+        AddField(lineFields, quantityField, 1, 0);
         lineFields.Dock = DockStyle.Top;
         lineFields.Height = FieldRowHeight;
 
@@ -855,13 +875,13 @@ public sealed partial class ManufacturingForm : Form
                 return "Choose a finished product.";
             if (rows.Count == 0)
                 return "Add at least one material line to the recipe.";
-            if (rows.Any(line => line.Quantity <= 0))
+            if (rows.Any(line => line.QuantityValue <= 0))
                 return "Every recipe quantity must be greater than zero.";
             try
             {
                 var saved = await _api.SaveRecipeAsync(existing?.Id, new SaveProductRecipeRequest(
                     branch.Id, selectedProduct.Source.Id, notes.Text.Trim(),
-                    rows.Select(line => new SaveRecipeLineRequest(line.MaterialId, line.Quantity)).ToList()));
+                    rows.Select(line => new SaveRecipeLineRequest(line.MaterialId, line.QuantityValue)).ToList()));
                 _recipes.RemoveAll(recipe => recipe.Id == saved.Id);
                 _recipes.Add(saved);
                 BindRecipes(saved.ProductId);
@@ -914,11 +934,10 @@ public sealed partial class ManufacturingForm : Form
         var grid = new DataGridView();
         StyleGrid(grid);
         AddGridColumn(grid, nameof(RequirementRow.Material), "Material", 200, wrap: true);
-        AddGridColumn(grid, nameof(RequirementRow.PerUnit), "Per unit", 90, format: "N3", right: true);
-        AddGridColumn(grid, nameof(RequirementRow.Required), "Required", 100, format: "N3", right: true);
-        AddGridColumn(grid, nameof(RequirementRow.OnHand), "On hand", 90, format: "N3", right: true);
-        AddGridColumn(grid, nameof(RequirementRow.Available), "Available", 90, format: "N3", right: true);
-        AddGridColumn(grid, nameof(RequirementRow.Unit), "Unit", 70);
+        AddGridColumn(grid, nameof(RequirementRow.PerUnit), "Per unit", 135, right: true);
+        AddGridColumn(grid, nameof(RequirementRow.Required), "Required", 145, right: true);
+        AddGridColumn(grid, nameof(RequirementRow.OnHand), "On hand", 145, right: true);
+        AddGridColumn(grid, nameof(RequirementRow.Available), "Available", 145, right: true);
         void BindGrid() { grid.DataSource = null; grid.DataSource = rows; }
 
         var hint = new Label
@@ -929,7 +948,7 @@ public sealed partial class ManufacturingForm : Form
             ForeColor = Palette.TextSecondary.Color,
             BackColor = Palette.BackgroundSecondary.Color,
             TextAlign = ContentAlignment.MiddleLeft,
-            Text = "Calculate requirements to see what the plan needs and what this branch already has."
+            Text = "Calculate requirements to see what the plan needs and what is on hand."
         };
 
         var calculate = MakeSecondaryButton("Calculate requirements");
@@ -943,14 +962,17 @@ public sealed partial class ManufacturingForm : Form
                 var preview = await _api.PreviewRequirementsAsync(branch.Id, choice.Source.Id, (int)planned.Value);
                 rows.Clear();
                 foreach (var requirement in preview)
-                    rows.Add(new RequirementRow(requirement.MaterialName, requirement.QuantityPerUnit,
-                        requirement.RequiredQuantity, requirement.QuantityOnHand, requirement.QuantityAvailable,
-                        requirement.UnitOfMeasure));
+                    rows.Add(new RequirementRow(requirement.MaterialName,
+                        FormatMaterialQuantity(requirement.QuantityPerUnit, requirement.UnitOfMeasure),
+                        FormatMaterialQuantity(requirement.RequiredQuantity, requirement.UnitOfMeasure),
+                        FormatMaterialQuantity(requirement.QuantityOnHand, requirement.UnitOfMeasure),
+                        FormatMaterialQuantity(requirement.QuantityAvailable, requirement.UnitOfMeasure),
+                        requirement.RequiredQuantity));
                 BindGrid();
                 var shortCount = preview.Count(requirement => requirement.QuantityAvailable < requirement.RequiredQuantity);
                 hint.Text = shortCount == 0
                     ? $"All {preview.Count} material(s) are available at {_selectedBranch?.Name}."
-                    : $"{shortCount} material(s) are short at {_selectedBranch?.Name}. Inventory can reserve and issue what is available and leave the rest outstanding.";
+                    : $"{shortCount} material(s) are short. Inventory can issue what is available; the rest stays outstanding.";
             }
             catch (Exception exception)
             {
@@ -1012,7 +1034,7 @@ public sealed partial class ManufacturingForm : Form
                 return "Choose a finished product.";
             if (rows.Count == 0)
                 return "Calculate the requirements before submitting the production order.";
-            if (rows.Any(row => row.Required <= 0))
+            if (rows.Any(row => row.RequiredValue <= 0))
                 return "Every requirement must be greater than zero.";
             try
             {
@@ -1093,16 +1115,18 @@ public sealed partial class ManufacturingForm : Form
         var notes = new TextBox { MaxLength = 1000 };
 
         var rows = new BindingList<IssueRow>(order.Requirements.Select(requirement =>
-            new IssueRow(requirement.MaterialName, requirement.UnitOfMeasure, requirement.RequiredQuantity,
-                requirement.QuantityIssued, requirement.QuantityReturned, requirement.OutstandingToIssue)).ToList());
+            new IssueRow(requirement.MaterialName,
+                FormatMaterialQuantity(requirement.RequiredQuantity, requirement.UnitOfMeasure),
+                FormatMaterialQuantity(requirement.QuantityIssued, requirement.UnitOfMeasure),
+                FormatMaterialQuantity(requirement.QuantityReturned, requirement.UnitOfMeasure),
+                FormatMaterialQuantity(requirement.OutstandingToIssue, requirement.UnitOfMeasure))).ToList());
         var grid = new DataGridView();
         StyleGrid(grid);
         AddGridColumn(grid, nameof(IssueRow.Material), "Material", 210, wrap: true);
-        AddGridColumn(grid, nameof(IssueRow.Required), "Required", 95, format: "N3");
-        AddGridColumn(grid, nameof(IssueRow.Issued), "Issued", 95, format: "N3");
-        AddGridColumn(grid, nameof(IssueRow.Returned), "Returned", 95, format: "N3");
-        AddGridColumn(grid, nameof(IssueRow.Outstanding), "Outstanding", 105, format: "N3");
-        AddGridColumn(grid, nameof(IssueRow.Unit), "Unit", 70);
+        AddGridColumn(grid, nameof(IssueRow.Required), "Required", 140);
+        AddGridColumn(grid, nameof(IssueRow.Issued), "Issued", 140);
+        AddGridColumn(grid, nameof(IssueRow.Returned), "Returned", 140);
+        AddGridColumn(grid, nameof(IssueRow.Outstanding), "Outstanding", 155);
         grid.DataSource = rows;
 
         var fields = MakeFormGrid(2);
@@ -1120,7 +1144,7 @@ public sealed partial class ManufacturingForm : Form
             BackColor = MutedFillColor,
             Padding = new Padding(12, 0, 12, 0),
             TextAlign = ContentAlignment.MiddleLeft,
-            Text = "Only the actual output is added to sellable stock. Issued material that was not used must be returned through Inventory/Purchasing."
+            Text = "Only the actual output is added to stock. Unused issued material is returned through Inventory/Purchasing."
         };
 
         var body = new Panel { BackColor = Palette.BackgroundSecondary.Color };
@@ -1301,7 +1325,7 @@ public sealed partial class ManufacturingForm : Form
             order.Status == "Completed" ? Units(order.CompletedQuantity) : "Not recorded", true);
         AddStat(stats, "Material issued", request is null
             ? "Not requested"
-            : $"{request.QuantityIssued:0.###} of {request.QuantityRequested:0.###}", false);
+            : FormatMaterialTotals(order.Requirements, requirement => requirement.QuantityIssued), false);
 
         // ---- Two short fact columns instead of one long list ----
         (Panel Panel, int Height) BuildFacts(string heading, List<(string Caption, string Value)> facts)
@@ -1376,9 +1400,9 @@ public sealed partial class ManufacturingForm : Form
             {
                 ("Request number", request.Number),
                 ("Request status", request.Status),
-                ("Requested", $"{request.QuantityRequested:0.###}"),
-                ("Issued", $"{request.QuantityIssued:0.###}"),
-                ("Returned", $"{request.QuantityReturned:0.###}"),
+                ("Requested", FormatMaterialTotals(order.Requirements, requirement => requirement.RequiredQuantity)),
+                ("Issued", FormatMaterialTotals(order.Requirements, requirement => requirement.QuantityIssued)),
+                ("Returned", FormatMaterialTotals(order.Requirements, requirement => requirement.QuantityReturned)),
                 ("Requested on", request.CreatedAtUtc.ToLocalTime().ToString("f"))
             };
 
@@ -1396,16 +1420,18 @@ public sealed partial class ManufacturingForm : Form
 
         // ---- The recipe snapshot, line by line ----
         var rows = new BindingList<IssueRow>(order.Requirements.Select(requirement =>
-            new IssueRow(requirement.MaterialName, requirement.UnitOfMeasure, requirement.RequiredQuantity,
-                requirement.QuantityIssued, requirement.QuantityReturned, requirement.OutstandingToIssue)).ToList());
+            new IssueRow(requirement.MaterialName,
+                FormatMaterialQuantity(requirement.RequiredQuantity, requirement.UnitOfMeasure),
+                FormatMaterialQuantity(requirement.QuantityIssued, requirement.UnitOfMeasure),
+                FormatMaterialQuantity(requirement.QuantityReturned, requirement.UnitOfMeasure),
+                FormatMaterialQuantity(requirement.OutstandingToIssue, requirement.UnitOfMeasure))).ToList());
         var grid = new DataGridView();
         StyleGrid(grid);
         AddGridColumn(grid, nameof(IssueRow.Material), "Material", 240, wrap: true);
-        AddGridColumn(grid, nameof(IssueRow.Required), "Required", 95, format: "N3");
-        AddGridColumn(grid, nameof(IssueRow.Issued), "Issued", 95, format: "N3");
-        AddGridColumn(grid, nameof(IssueRow.Returned), "Returned", 95, format: "N3");
-        AddGridColumn(grid, nameof(IssueRow.Outstanding), "Outstanding", 105, format: "N3");
-        AddGridColumn(grid, nameof(IssueRow.Unit), "Unit", 70);
+        AddGridColumn(grid, nameof(IssueRow.Required), "Required", 140);
+        AddGridColumn(grid, nameof(IssueRow.Issued), "Issued", 140);
+        AddGridColumn(grid, nameof(IssueRow.Returned), "Returned", 140);
+        AddGridColumn(grid, nameof(IssueRow.Outstanding), "Outstanding", 155);
         grid.DataSource = rows;
         SizeColumnsToContent(grid);
 
@@ -1787,11 +1813,11 @@ public sealed partial class ManufacturingForm : Form
     private sealed record OrderRow(string Number, string Product, int Planned, string Completed, string Status,
         string Materials, DateTime Created, ProductionOrderDto Source);
 
-    private sealed record RequirementRow(string Material, decimal PerUnit, decimal Required, decimal OnHand,
-        decimal Available, string Unit);
+    private sealed record RequirementRow(string Material, string PerUnit, string Required, string OnHand,
+        string Available, decimal RequiredValue);
 
-    private sealed record IssueRow(string Material, string Unit, decimal Required, decimal Issued,
-        decimal Returned, decimal Outstanding);
+    private sealed record IssueRow(string Material, string Required, string Issued,
+        string Returned, string Outstanding);
 
     private sealed class RecipeLineEditRow(Guid materialId, string sku, string material, string unit, decimal quantity)
     {
@@ -1799,17 +1825,18 @@ public sealed partial class ManufacturingForm : Form
         public string Sku { get; } = sku;
         public string Material { get; } = material;
         public string Unit { get; } = unit;
-        public decimal Quantity { get; } = quantity;
+        public string Quantity { get; } = FormatMaterialQuantity(quantity, unit);
+        public decimal QuantityValue { get; } = quantity;
     }
 
     private sealed record ProductChoice(ManufacturingProductDto Source)
     {
-        public override string ToString() => $"{Source.Sku} — {Source.Name}";
+        public override string ToString() => Source.Name;
     }
 
     private sealed record MaterialChoice(ManufacturingMaterialDto Source)
     {
-        public override string ToString() => $"{Source.Sku} — {Source.Name} ({Source.UnitOfMeasure})";
+        public override string ToString() => $"{Source.Name} ({Source.UnitOfMeasure})";
     }
 
     // ---- Custom controls ----

@@ -1177,7 +1177,7 @@ public sealed class TenantAdminForm : Form
         $"Role: {ThreadFlowRoleLabels.Format(invitation.Role)}\r\n\r\n" +
         (invitation.BranchName is null ? string.Empty : $"Branch: {invitation.BranchName}\r\n") +
         $"Setup token (share privately):\r\n{invitation.SetupToken}\r\n\r\n" +
-        "The employee chooses a password using 'Complete staff invitation' on the welcome screen.";
+        "The employee sets their password with 'Complete staff invitation' on the welcome screen.";
 
     private void UpdateBranchPickerState()
     {

@@ -22,7 +22,7 @@ public sealed class WelcomeForm : Form
     private static readonly Font TitleFont = new("Segoe UI", 18F, FontStyle.Bold);
     private static readonly Font TaglineFont = new("Segoe UI", 9.5F);
     private static readonly Font PrimaryButtonFont = new("Segoe UI", 10F, FontStyle.Bold);
-    private static readonly Font SecondaryButtonFont = new("Segoe UI", 10F);
+    private static readonly Font SecondaryButtonFont = new("Segoe UI", 10F); 
     private static readonly Font HintFont = new("Segoe UI", 9F);
     private static readonly Font LinkFont = new("Segoe UI", 9F);
 

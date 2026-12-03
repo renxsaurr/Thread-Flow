@@ -21,6 +21,7 @@ namespace ThreadFlow.Api.Controllers;
 /// </summary>
 [ApiController]
 [Authorize(Roles = ThreadFlowRoles.BranchManager)]
+[RequireBranchTenantPlan]
 [Route("api/branch-manager")]
 public sealed class BranchManagerController(
     TenantDbContext db,

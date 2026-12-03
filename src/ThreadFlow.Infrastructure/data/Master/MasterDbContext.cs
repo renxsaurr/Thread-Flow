@@ -32,6 +32,8 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options)
             entity.Property(group => group.CompanySize).HasMaxLength(24).IsRequired();
             entity.HasIndex(group => group.CompanySize).IsUnique();
             entity.Property(group => group.LocalDatabasePrefix).HasMaxLength(96).IsRequired();
+            entity.Property(group => group.LocalConnectionStringName).HasMaxLength(64).IsRequired();
+            entity.Property(group => group.CloudConnectionStringName).HasMaxLength(64).IsRequired();
             entity.HasData(
                 new TenantDatabaseGroup
                 {
@@ -39,7 +41,9 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options)
                     Code = "TENANT-A",
                     Name = "Tenant A — Micro hosting group",
                     CompanySize = "Micro",
-                    LocalDatabasePrefix = "ThreadFlow_TenantA"
+                    LocalDatabasePrefix = "ThreadFlow_TenantA",
+                    LocalConnectionStringName = "TenantServerA",
+                    CloudConnectionStringName = "TenantCloudServerA"
                 },
                 new TenantDatabaseGroup
                 {
@@ -47,7 +51,9 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options)
                     Code = "TENANT-B",
                     Name = "Tenant B — Small hosting group",
                     CompanySize = "Small",
-                    LocalDatabasePrefix = "ThreadFlow_TenantB"
+                    LocalDatabasePrefix = "ThreadFlow_TenantB",
+                    LocalConnectionStringName = "TenantServerB",
+                    CloudConnectionStringName = "TenantCloudServerB"
                 },
                 new TenantDatabaseGroup
                 {
@@ -55,7 +61,9 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options)
                     Code = "TENANT-C",
                     Name = "Tenant C — Medium hosting group",
                     CompanySize = "Medium",
-                    LocalDatabasePrefix = "ThreadFlow_TenantC"
+                    LocalDatabasePrefix = "ThreadFlow_TenantC",
+                    LocalConnectionStringName = "TenantServerC",
+                    CloudConnectionStringName = "TenantCloudServerC"
                 });
         });
 
@@ -74,6 +82,8 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.Property(x => x.LocalDatabaseName).HasMaxLength(128).IsRequired();
             entity.Property(x => x.CloudDatabaseName).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.LocalConnectionStringName).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.CloudConnectionStringName).HasMaxLength(64).IsRequired();
 
             entity.HasData(
                 new TenantRecord
@@ -86,6 +96,8 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options)
                     IsActive = true,
                     LocalDatabaseName = "ThreadFlow_TenantA",
                     CloudDatabaseName = "db78629",
+                    LocalConnectionStringName = "TenantServerA",
+                    CloudConnectionStringName = "TenantCloudServerA",
                     CreatedAtUtc = new DateTime(2026, 11, 8, 0, 0, 0, DateTimeKind.Utc)
                 },
                 new TenantRecord
@@ -98,6 +110,8 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options)
                     IsActive = true,
                     LocalDatabaseName = "ThreadFlow_TenantB",
                     CloudDatabaseName = "db78631",
+                    LocalConnectionStringName = "TenantServerB",
+                    CloudConnectionStringName = "TenantCloudServerB",
                     CreatedAtUtc = new DateTime(2026, 11, 8, 0, 0, 0, DateTimeKind.Utc)
                 },
                 new TenantRecord
@@ -110,6 +124,8 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options)
                     IsActive = true,
                     LocalDatabaseName = "ThreadFlow_TenantC",
                     CloudDatabaseName = "db78630",
+                    LocalConnectionStringName = "TenantServerC",
+                    CloudConnectionStringName = "TenantCloudServerC",
                     CreatedAtUtc = new DateTime(2026, 11, 8, 0, 0, 0, DateTimeKind.Utc)
                 });
         });

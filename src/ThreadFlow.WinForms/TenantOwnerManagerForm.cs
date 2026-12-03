@@ -151,6 +151,7 @@ public sealed partial class TenantOwnerManagerForm : Form
     private Control[] _performancePageControls = [];
     private Control[] _branchesPageControls = [];
     private WorkspaceView _currentView;
+    private readonly Dictionary<WorkspaceView, string> _workspaceSearches = [];
 
     // The branches table keeps the full list; the search box decides which rows are shown.
     private List<TenantBranchDto> _branches = [];
@@ -289,6 +290,7 @@ public sealed partial class TenantOwnerManagerForm : Form
         _title.ForeColor = Palette.TextPrimary.Color;
         _title.BackColor = Color.Transparent;
         _title.AutoSize = false;
+        _title.UseMnemonic = false;
         _title.TextAlign = ContentAlignment.MiddleLeft;
         _title.Location = new Point(ContentLeft, 24);
         _title.Size = new Size(680, 34);
@@ -369,23 +371,27 @@ public sealed partial class TenantOwnerManagerForm : Form
         {
             case WorkspaceView.Overview:
                 _title.Text = "Company overview";
-                _subtitle.Text = "Company-wide sales, approvals and branch activity for the whole company.";
+                _subtitle.Text = _canManageBranches
+                    ? "Sales, approvals and branch activity across all branches."
+                    : "Sales, approvals and recent company activity.";
                 break;
             case WorkspaceView.Approvals:
                 _title.Text = "Approvals";
-                _subtitle.Text = "Review operational requests and sale changes from every branch.";
+                _subtitle.Text = _canManageBranches
+                    ? "Review operational requests and sale changes across your branches."
+                    : "Review company purchase orders, material orders and sale changes.";
                 break;
             case WorkspaceView.Promotions:
                 _title.Text = "Prices & promotions";
-                _subtitle.Text = "Company selling-price promotions. Catalog prices stay in Inventory/Purchasing.";
+                _subtitle.Text = "Selling-price promotions. Catalog prices stay in Inventory/Purchasing.";
                 break;
             case WorkspaceView.Insights:
                 _title.Text = "Insights & graphs";
-                _subtitle.Text = "Customer acquisition, buying behaviour, loyalty and service for the dates you choose.";
+                _subtitle.Text = "Customer acquisition, loyalty and service for the chosen dates.";
                 break;
             case WorkspaceView.Retention:
                 _title.Text = "Retention";
-                _subtitle.Text = "Saved follow-up plans for customers who need attention. Plans are recorded manually.";
+                _subtitle.Text = "Follow-up plans for customers who need attention. Recorded manually.";
                 break;
             case WorkspaceView.Interactions:
                 _title.Text = "Customer interactions";
@@ -399,7 +405,7 @@ public sealed partial class TenantOwnerManagerForm : Form
                 break;
             case WorkspaceView.Branches:
                 _title.Text = "Manage branches";
-                _subtitle.Text = "Create and update company locations. Deactivated branches remain in sales history.";
+                _subtitle.Text = "Company locations. Deactivated branches stay in sales history.";
                 break;
             default:
                 _title.Text = "Workspace";
@@ -407,8 +413,7 @@ public sealed partial class TenantOwnerManagerForm : Form
                 break;
         }
 
-        // The search box only filters the branches table.
-        _search.Visible = view == WorkspaceView.Branches;
+        ConfigureSearchForView(view);
 
         SetPageVisible(_homePageControls, view == WorkspaceView.Home);
         SetPageVisible(_overviewPageControls, view == WorkspaceView.Overview);
@@ -458,12 +463,8 @@ public sealed partial class TenantOwnerManagerForm : Form
         _search.Size = new Size(400, 36);
         _search.SearchChanged += (_, _) =>
         {
-            // The search box filters the branches table (it only shows on that page).
-            if (!_canManageBranches)
-                return;
-
-            _branchSearchText = _search.SearchText;
-            BindBranches();
+            _workspaceSearches[_currentView] = _search.SearchText;
+            ApplyWorkspaceSearch();
         };
 
         const int captionWidth = 46;
@@ -892,14 +893,76 @@ public sealed partial class TenantOwnerManagerForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        // Ctrl+K jumps to the search box (it only exists on the branches page).
-        if (keyData == (Keys.Control | Keys.K) && _currentView == WorkspaceView.Branches)
+        // Ctrl+K jumps to the contextual search on searchable workspace pages.
+        if (keyData == (Keys.Control | Keys.K) && IsSearchEnabledForView(_currentView))
         {
             _search.FocusInput();
             return true;
         }
 
         return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private bool IsSearchEnabledForView(WorkspaceView view) => view switch
+    {
+        WorkspaceView.Branches => _canManageBranches,
+        WorkspaceView.Overview or WorkspaceView.Approvals or WorkspaceView.Promotions or
+            WorkspaceView.Performance or WorkspaceView.Insights or WorkspaceView.Retention =>
+            _isOwnerManager,
+        _ => false
+    };
+
+    private void ConfigureSearchForView(WorkspaceView view)
+    {
+        _search.Visible = IsSearchEnabledForView(view);
+        if (!_search.Visible)
+            return;
+
+        _search.PlaceholderText = view switch
+        {
+            WorkspaceView.Overview => "Search overview",
+            WorkspaceView.Approvals => "Search approvals",
+            WorkspaceView.Promotions => "Search promotions",
+            WorkspaceView.Performance => "Search business performance",
+            WorkspaceView.Insights => "Search insights and charts",
+            WorkspaceView.Retention => "Search retention actions",
+            _ => "Search branches"
+        };
+        _search.SetSearchText(_workspaceSearches.GetValueOrDefault(view, string.Empty));
+    }
+
+    private void ApplyWorkspaceSearch()
+    {
+        if (_isOwnerManager)
+        {
+            switch (_currentView)
+            {
+                case WorkspaceView.Overview:
+                    BindOverviewDetails();
+                    break;
+                case WorkspaceView.Approvals:
+                    BindApprovalRows();
+                    break;
+                case WorkspaceView.Promotions:
+                    BindPromotionRows();
+                    break;
+                case WorkspaceView.Performance:
+                    BindCompanyBranches();
+                    break;
+                case WorkspaceView.Insights:
+                    ApplyInsightsSearch();
+                    break;
+                case WorkspaceView.Retention:
+                    BindRetentionRows();
+                    break;
+            }
+        }
+
+        if (_currentView == WorkspaceView.Branches && _canManageBranches)
+        {
+            _branchSearchText = _search.SearchText;
+            BindBranches();
+        }
     }
 
     private static Color Lighten(Color color, float amount) => Color.FromArgb(
@@ -1606,7 +1669,7 @@ public sealed partial class TenantOwnerManagerForm : Form
         _branchName.Clear();
         _branchManager.SelectedIndex = -1;
         _toggleBranchStatus.Enabled = false;
-        _branchesStatus.Text = "Enter a unique code and name, then choose the Branch Manager for the new branch.";
+        _branchesStatus.Text = "Enter a code and name, then choose a Branch Manager.";
     }
 
     /// <summary>

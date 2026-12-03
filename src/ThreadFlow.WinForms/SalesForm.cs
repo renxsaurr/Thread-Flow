@@ -1454,7 +1454,7 @@ public sealed class SalesForm : Form
             ResetCustomerSelection();
             RefreshCart();
             var customerLabel = customerName is null ? string.Empty : $" for {customerName}";
-            _statusLabel.Text = $"Held sale{customerLabel} ({held.HoldNumber}). Stock is checked again when you resume and complete it.";
+            _statusLabel.Text = $"Held sale{customerLabel} ({held.HoldNumber}). Stock is checked again when you resume.";
         }
         catch (Exception exception)
         {
@@ -1466,7 +1466,7 @@ public sealed class SalesForm : Form
     {
         using var dialog = new CardDialog(
             "Hold sale",
-            "Add the shopper’s name to help find this sale later. This is optional.",
+            "Optional: a name to find this sale later.",
             520,
             32);
 
@@ -1601,7 +1601,7 @@ public sealed class SalesForm : Form
     {
         using var dialog = new CardDialog(
             "Resume held sale",
-            "Choose the shopper’s sale to bring back to this till, or cancel a hold they no longer want.",
+            "Choose a held sale to resume, or cancel the hold.",
             640,
             48);
 
@@ -1695,8 +1695,8 @@ public sealed class SalesForm : Form
             : filteredSales.Count == 0
                 ? "No sales match your search."
                 : string.IsNullOrEmpty(query)
-                    ? $"Showing {filteredSales.Count} recent sales. Select a sale to view or print its receipt."
-                    : $"Showing {filteredSales.Count} matching sales. Select a sale to view or print its receipt.";
+                    ? $"{filteredSales.Count} recent sales. Select one to view or print its receipt."
+                    : $"{filteredSales.Count} matching sales. Select one to view or print its receipt.";
     }
 
     private async Task LoadCashierShiftHistoryAsync()
@@ -1756,8 +1756,8 @@ public sealed class SalesForm : Form
             : filteredShifts.Count == 0
                 ? "No shifts match your search."
                 : string.IsNullOrEmpty(query)
-                    ? $"Showing {_shiftHistory.Count} recent shifts. Closing differences remain recorded here."
-                    : $"Showing {filteredShifts.Count} matching shifts. Closing differences remain recorded here.";
+                    ? $"{_shiftHistory.Count} recent shifts. Closing differences are recorded."
+                    : $"{filteredShifts.Count} matching shifts. Closing differences are recorded.";
     }
 
     private static string FormatShiftVariance(decimal variance) => variance == 0m
@@ -2005,7 +2005,7 @@ public sealed class SalesForm : Form
                 dialog.DialogResult = DialogResult.OK;
                 dialog.Close();
                 MessageBox.Show(this,
-                    "The request was sent to the branch manager. The sale is unchanged until it is approved.",
+                    "Request sent to the branch manager. The sale is unchanged until approved.",
                     "Request sent");
                 await LoadSalesHistoryAsync();
             }
@@ -2741,7 +2741,7 @@ public sealed class SalesForm : Form
     {
         using var dialog = new CardDialog(
             "Customer & rewards",
-            "Select a customer and apply one or more available rewards to this sale.",
+            "Select a customer, then apply available rewards.",
             820,
             400);
 
@@ -3072,7 +3072,7 @@ public sealed class SalesForm : Form
                 apply.Enabled = false;
                 hint.Text = customers.Count == 1
                     ? "1 customer found. Select it to see their points and rewards."
-                    : $"{customers.Count} customers found. Select one to see their points and rewards.";
+                    : $"{customers.Count} customers found. Select one to see rewards.";
             }
             catch (Exception exception)
             {

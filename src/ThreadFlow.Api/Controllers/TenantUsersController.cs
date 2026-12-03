@@ -30,15 +30,7 @@ public sealed class TenantUsersController(
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public ActionResult<IReadOnlyList<string>> GetAssignableRoles()
     {
-        var assignableRoles = IsBranchEnabled()
-            ? ThreadFlowRoles.TenantAssignableEmployeeRoles
-            : ThreadFlowRoles.TenantAssignableEmployeeRoles
-                .Where(role => !string.Equals(
-                    role,
-                    ThreadFlowRoles.BranchManager,
-                    StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-        return Ok(assignableRoles);
+        return Ok(TenantPlanFeatures.AssignableRoles(currentTenant.CompanySize));
     }
 
     [HttpGet("branches")]
@@ -113,7 +105,8 @@ public sealed class TenantUsersController(
         [FromBody] CreateTenantUserRequest request,
         CancellationToken cancellationToken)
     {
-        var role = ThreadFlowRoles.TenantAssignableEmployeeRoles.FirstOrDefault(
+        var allowedRoles = TenantPlanFeatures.AssignableRoles(currentTenant.CompanySize);
+        var role = allowedRoles.FirstOrDefault(
             allowedRole => string.Equals(
                 allowedRole,
                 request.Role.Trim(),
@@ -124,16 +117,8 @@ public sealed class TenantUsersController(
             return BadRequest(new
             {
                 error = "Role must be one of the assignable tenant employee roles.",
-                allowedRoles = ThreadFlowRoles.TenantAssignableEmployeeRoles
+                allowedRoles
             });
-        }
-
-        if (!IsBranchEnabled() && string.Equals(
-                role,
-                ThreadFlowRoles.BranchManager,
-                StringComparison.OrdinalIgnoreCase))
-        {
-            return BadRequest(new { error = "Branch Manager is only available for Medium-plan tenants." });
         }
 
         var branchValidation = await ValidateBranchAssignmentAsync(role, request.BranchId, cancellationToken);

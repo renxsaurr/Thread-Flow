@@ -43,7 +43,7 @@ public sealed partial class TenantOwnerManagerForm
             Controls.Add(DialogChrome.CreateHeader(
                 this,
                 $"Review {reference}",
-                "Approving applies the change through the existing workflow; rejecting changes nothing.",
+                "Approving applies the change; rejecting changes nothing.",
                 DialogWidth));
 
             var messageLabel = new Label
@@ -199,27 +199,32 @@ public sealed partial class TenantOwnerManagerForm
         private readonly TextBox _responsible = new();
         private readonly TextBox _outcome = new() { Multiline = true, ScrollBars = ScrollBars.Vertical };
         private readonly CheckedListBox _customers = new();
+        private readonly bool _supportsBranches;
 
         public RetentionActionDialog(
             RetentionActionDto? existing,
             string suggestedInsight,
             IReadOnlyList<RetentionCustomerDto> customers,
             IReadOnlyList<OwnerBranchOption> branches,
-            bool ownerCanEdit)
+            bool supportsBranches,
+            bool ownerCanEdit,
+            Guid? defaultBranchId = null)
         {
             DialogChrome.Prepare(this);
             SuspendLayout();
+            _supportsBranches = supportsBranches;
 
             const int left = DialogChrome.Pad;
             const int inner = DialogWidth - DialogChrome.Pad * 2;
-            const int footerHeight = DialogChrome.ButtonHeight + 24;
+            const int footerTopPadding = 16;
+            const int footerHeight = DialogChrome.ButtonHeight + 24 + footerTopPadding;
 
             Text = existing is null ? "New retention action" : "Edit retention action";
 
             Controls.Add(DialogChrome.CreateHeader(
                 this,
                 existing is null ? "New retention action" : $"Edit {existing.Name}",
-                "A saved plan built from a CRM insight. Follow-ups are recorded, not sent automatically.",
+                "Built from a CRM insight. Follow-ups are recorded, not sent.",
                 DialogWidth));
 
             // Everything between the header and the footer scrolls, so the card can never grow
@@ -252,9 +257,13 @@ public sealed partial class TenantOwnerManagerForm
             _branch.SelectedIndex = 0;
             _branch.Enabled = false;
 
-            body.Controls.AddRange(MakeField("Action name", _name, new Point(left, y), 356));
-            body.Controls.AddRange(MakeField("Scope", _scope, new Point(left + 376, y), 130));
-            body.Controls.AddRange(MakeField("Branch", _branch, new Point(left + 526, y), 186));
+            body.Controls.AddRange(MakeField("Action name", _name, new Point(left, y),
+                supportsBranches ? 356 : inner));
+            if (supportsBranches)
+            {
+                body.Controls.AddRange(MakeField("Scope", _scope, new Point(left + 376, y), 130));
+                body.Controls.AddRange(MakeField("Branch", _branch, new Point(left + 526, y), 186));
+            }
             y += 82;
 
             body.Controls.AddRange(MakeField("Target segment", _segment, new Point(left, y), 400));
@@ -313,16 +322,31 @@ public sealed partial class TenantOwnerManagerForm
 
             body.Controls.AddRange(MakeField("Outcome notes (optional)", _outcome,
                 new Point(left, y), inner, 90));
-            y += 22 + 90 + 12;
+            y += 22 + 90;
+            // Use a real trailing child control so the AutoScroll panel preserves a clear gap
+            // below Outcome notes when the user scrolls to the bottom of the dialog.
+            body.Controls.Add(new Panel
+            {
+                BackColor = Color.Transparent,
+                Location = new Point(left, y),
+                Size = new Size(1, 48)
+            });
+            y += 48;
 
             var contentHeight = y;
             var owner = Form.ActiveForm;
             var workingArea = owner is null
                 ? Screen.PrimaryScreen!.WorkingArea
                 : Screen.FromControl(owner).WorkingArea;
+            // Screen.WorkingArea is reported in device pixels, while the dialog's hand-built
+            // layout values are 96-DPI logical pixels and are scaled by WinForms afterward.
+            // Convert the usable screen height before calculating the scroll viewport, or at
+            // 125%/150% DPI the form itself grows beyond the taskbar and hides its footer.
+            var dpi = owner?.DeviceDpi ?? DeviceDpi;
+            var scale = Math.Max(1.0, dpi / 96.0);
             var available = Math.Max(
-                280,
-                workingArea.Height - 64 - DialogChrome.HeaderHeight - footerHeight);
+                80,
+                (int)Math.Floor(workingArea.Height / scale) - 64 - DialogChrome.HeaderHeight - footerHeight);
             body.Size = new Size(DialogWidth, Math.Min(contentHeight, available));
             body.AutoScrollMinSize = new Size(0, contentHeight);
             ClientSize = new Size(
@@ -359,8 +383,9 @@ public sealed partial class TenantOwnerManagerForm
                 _planned.Text = existing.PlannedAction;
                 _responsible.Text = existing.ResponsibleTeam;
                 _outcome.Text = existing.OutcomeNotes;
-                _scope.SelectedIndex = existing.Scope == "Branch" ? 1 : 0;
-                SelectOwnerBranch(_branch, existing.BranchId);
+                _scope.SelectedIndex = supportsBranches && existing.Scope == "Branch" ? 1 : 0;
+                if (supportsBranches)
+                    SelectOwnerBranch(_branch, existing.BranchId);
                 _start.Value = existing.StartDateUtc.Date;
                 _due.Value = existing.DueDateUtc.Date;
             }
@@ -369,6 +394,11 @@ public sealed partial class TenantOwnerManagerForm
                 _source.Text = suggestedInsight;
                 _start.Value = DateTime.Today;
                 _due.Value = DateTime.Today.AddDays(14);
+                if (supportsBranches && defaultBranchId is { } branchId)
+                {
+                    _scope.SelectedIndex = 1;
+                    SelectOwnerBranch(_branch, branchId);
+                }
             }
 
             if (!ownerCanEdit)
@@ -411,7 +441,7 @@ public sealed partial class TenantOwnerManagerForm
                 return;
             }
 
-            var scope = _scope.SelectedIndex == 1 ? "Branch" : "Company";
+            var scope = _supportsBranches && _scope.SelectedIndex == 1 ? "Branch" : "Company";
             var branchId = scope == "Branch"
                 ? (_branch.SelectedItem as OwnerBranchOption)?.Id
                 : null;
@@ -576,6 +606,7 @@ public sealed partial class TenantOwnerManagerForm
         private const int DialogWidth = 780;
 
         private readonly Func<SavePromotionDto, Task<string?>> _saveAsync;
+        private readonly bool _branchPromotionsEnabled;
         private readonly TextBox _name = new();
         private readonly TextBox _notes = new() { Multiline = true, ScrollBars = ScrollBars.Vertical };
         private readonly ComboBox _scope = new SelectBox();
@@ -593,11 +624,13 @@ public sealed partial class TenantOwnerManagerForm
 
         public PromotionDialog(
             PromotionDto? existing,
+            bool branchPromotionsEnabled,
             IReadOnlyList<OwnerBranchOption> branches,
             IReadOnlyList<PromotionProductDto> products,
             Func<SavePromotionDto, Task<string?>> saveAsync)
         {
             _saveAsync = saveAsync;
+            _branchPromotionsEnabled = branchPromotionsEnabled;
 
             DialogChrome.Prepare(this);
             SuspendLayout();
@@ -636,9 +669,16 @@ public sealed partial class TenantOwnerManagerForm
             var fields = new List<Control>();
             var y = DialogChrome.HeaderHeight + 16;
 
-            fields.AddRange(MakeField("Promotion name", _name, new Point(left, y), 400));
-            fields.AddRange(MakeField("Scope", _scope, new Point(left + 420, y), 130));
-            fields.AddRange(MakeField("Branch", _branch, new Point(left + 566, y), 166));
+            if (_branchPromotionsEnabled)
+            {
+                fields.AddRange(MakeField("Promotion name", _name, new Point(left, y), 400));
+                fields.AddRange(MakeField("Scope", _scope, new Point(left + 420, y), 130));
+                fields.AddRange(MakeField("Branch", _branch, new Point(left + 566, y), 166));
+            }
+            else
+            {
+                fields.AddRange(MakeField("Promotion name", _name, new Point(left, y), inner));
+            }
             y += 82;
 
             fields.AddRange(MakeField("Applies to", _product, new Point(left, y), 400));
@@ -688,7 +728,9 @@ public sealed partial class TenantOwnerManagerForm
             Controls.Add(DialogChrome.CreateHeader(
                 this,
                 existing is null ? "New promotion" : $"Edit {existing.Name}",
-                "A company or branch selling-price promotion. Catalog prices stay in Inventory/Purchasing.",
+                _branchPromotionsEnabled
+                    ? "A company or branch selling-price promotion. Catalog prices stay in Inventory/Purchasing."
+                    : "A company-wide selling-price promotion. Catalog prices stay in Inventory/Purchasing.",
                 DialogWidth));
             Controls.AddRange([.. fields, _error, _cancel, _save]);
 
@@ -699,8 +741,11 @@ public sealed partial class TenantOwnerManagerForm
             {
                 _name.Text = existing.Name;
                 _notes.Text = existing.Description;
-                _scope.SelectedIndex = existing.Scope == "Branch" ? 1 : 0;
-                SelectOwnerBranch(_branch, existing.BranchId);
+                if (_branchPromotionsEnabled)
+                {
+                    _scope.SelectedIndex = existing.Scope == "Branch" ? 1 : 0;
+                    SelectOwnerBranch(_branch, existing.BranchId);
+                }
                 SelectProduct(existing.ProductId);
                 _discountType.SelectedIndex = existing.DiscountType == "Amount" ? 1 : 0;
                 _value.Text = existing.DiscountValue.ToString("0.##");
@@ -755,7 +800,7 @@ public sealed partial class TenantOwnerManagerForm
                 return;
             }
 
-            var scope = _scope.SelectedIndex == 1 ? "Branch" : "Company";
+            var scope = _branchPromotionsEnabled && _scope.SelectedIndex == 1 ? "Branch" : "Company";
             var branchId = scope == "Branch"
                 ? (_branch.SelectedItem as OwnerBranchOption)?.Id
                 : null;
@@ -1968,12 +2013,15 @@ public sealed partial class TenantOwnerManagerForm
     {
         private const int DialogWidth = 1040;
         private const int DialogHeight = 600;
+        private readonly Label _retentionActionStatus = new();
 
         public InsightRecordsDialog(
             string title,
             string subtitle,
             DataGridView grid,
-            string? noticeMessage)
+            string? noticeMessage,
+            Func<IWin32Window, Task>? createRetentionAction,
+            bool canCreateRetentionAction)
         {
             DialogChrome.Prepare(this);
             SuspendLayout();
@@ -1988,6 +2036,8 @@ public sealed partial class TenantOwnerManagerForm
             var inner = width - DialogChrome.Pad * 2;
             var gridTop = DialogChrome.HeaderHeight + 16;
             var buttonTop = height - DialogChrome.Pad - DialogChrome.ButtonHeight;
+            var closeLeft = width - DialogChrome.Pad - 110 -
+                (createRetentionAction is null ? 0 : 190 + 12);
 
             ClientSize = new Size(width, height);
             Text = title;
@@ -2020,9 +2070,34 @@ public sealed partial class TenantOwnerManagerForm
                 notice.BringToFront();
             }
 
-            var close = new DialogButton("Close", primary: true)
+            var create = createRetentionAction is null
+                ? null
+                : new DialogButton("Create retention action", primary: true)
+                {
+                    Location = new Point(width - DialogChrome.Pad - 190, buttonTop),
+                    Size = new Size(190, DialogChrome.ButtonHeight),
+                    Enabled = canCreateRetentionAction
+                };
+            if (create is not null)
             {
-                Location = new Point(width - DialogChrome.Pad - 110, buttonTop),
+                create.Click += async (_, _) => await createRetentionAction!(this);
+                Controls.Add(create);
+
+                _retentionActionStatus.Font = DialogChrome.SubtitleFont;
+                _retentionActionStatus.ForeColor = DialogChrome.MutedColor;
+                _retentionActionStatus.BackColor = Color.White;
+                _retentionActionStatus.TextAlign = ContentAlignment.MiddleLeft;
+                _retentionActionStatus.Location = new Point(DialogChrome.Pad, buttonTop);
+                _retentionActionStatus.Size = new Size(
+                    Math.Max(0, closeLeft - DialogChrome.Pad - 12),
+                    DialogChrome.ButtonHeight);
+                _retentionActionStatus.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+                Controls.Add(_retentionActionStatus);
+            }
+
+            var close = new DialogButton("Close", primary: create is null)
+            {
+                Location = new Point(closeLeft, buttonTop),
                 Size = new Size(110, DialogChrome.ButtonHeight),
                 DialogResult = DialogResult.Cancel
             };
@@ -2034,5 +2109,8 @@ public sealed partial class TenantOwnerManagerForm
             ResumeLayout(false);
             PerformLayout();
         }
+
+        public void RetentionActionSaved() =>
+            _retentionActionStatus.Text = "Retention action saved to the Retention page.";
     }
 }

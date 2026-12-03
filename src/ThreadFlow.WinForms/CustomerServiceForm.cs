@@ -668,7 +668,7 @@ public sealed partial class CustomerServiceForm : Form
                 break;
             case ServicePage.Retention:
                 _title.Text = "Retention follow-ups";
-                _subtitle.Text = "Assigned retention plans for your branch. Record progress and outcomes here.";
+                _subtitle.Text = "Assigned retention plans. Record progress and outcomes here.";
                 break;
             default:
                 _title.Text = "Loyalty & rewards";
@@ -774,7 +774,7 @@ public sealed partial class CustomerServiceForm : Form
             ? query.Length == 0
                 ? "No customers yet. Choose New customer to add the first profile."
                 : "No customers match that search."
-            : $"{rows.Count} customer(s). Sales selects the same records when a customer is attached to a sale.";
+            : $"{rows.Count} customer(s). Sales uses the same records.";
     }
 
     private void BindInteractions(Guid? selectId = null)
@@ -813,9 +813,9 @@ public sealed partial class CustomerServiceForm : Form
         var open = _interactions.Count(interaction => interaction.Status != "Resolved");
         _interactionsHint.Text = rows.Count == 0
             ? query.Length == 0
-                ? "No interactions yet. Choose New interaction to record an inquiry, complaint or feedback."
+                ? "No interactions yet. Choose New interaction to record one."
                 : "No interactions match that search."
-            : $"{rows.Count} interaction(s); {open} still open. Resolved records keep their resolution notes.";
+            : $"{rows.Count} interaction(s); {open} still open.";
     }
 
     private void BindLoyaltyCustomers(Guid? selectId = null)
@@ -1018,7 +1018,7 @@ public sealed partial class CustomerServiceForm : Form
 
         using var dialog = new EditorDialog(
             existing is null ? "New customer" : "Edit customer profile",
-            "Enter a name and at least one way to reach the customer. Sales uses the same record.",
+            "Add a name and at least one contact. Sales uses the same profile.",
             existing is null ? "Create customer" : "Save changes",
             grid,
             FieldRowHeight * 2,
@@ -1338,7 +1338,7 @@ public sealed partial class CustomerServiceForm : Form
 
         using var dialog = new EditorDialog(
             "Update interaction",
-            "Open → In progress → Resolved. A resolved record cannot change again.",
+            "Open → In progress → Resolved. Resolved records are final.",
             "Save status",
             body,
             260,
@@ -1408,7 +1408,7 @@ public sealed partial class CustomerServiceForm : Form
 
         using var dialog = new EditorDialog(
             "Adjust points",
-            "Every manual change is recorded with the reason and your account.",
+            "Each change is recorded with the reason and your account.",
             "Record adjustment",
             body,
             // The reason frame ends at 242 px (label 22 + frame 110 from y=110); the body has to
@@ -1471,7 +1471,7 @@ public sealed partial class CustomerServiceForm : Form
 
         using var dialog = new EditorDialog(
             "Redeem reward",
-            "The cost is deducted now and an available reward claim is created for the customer's next sale.",
+            "Points are deducted now; the reward applies to the next sale.",
             "Redeem",
             body,
             110,
@@ -1548,7 +1548,7 @@ public sealed partial class CustomerServiceForm : Form
             ForeColor = Palette.TextSecondary.Color,
             BackColor = Color.Transparent,
             TextAlign = ContentAlignment.MiddleLeft,
-            Text = "Only active rewards can be redeemed. Points and discount values are set by your company."
+            Text = "Only active rewards can be redeemed. Values are set by your company."
         };
 
         body.Controls.Add(grid);
@@ -1716,8 +1716,7 @@ public sealed partial class CustomerServiceForm : Form
             ForeColor = Palette.TextSecondary.Color,
             BackColor = Color.Transparent,
             TextAlign = ContentAlignment.TopLeft,
-            Text = "No earning rate is built in. Set the rate your company has approved; points are " +
-                   "rounded down from the completed sale total and a sale can only ever earn once."
+            Text = "No rate is set. Points are rounded down from each completed sale; a sale earns once."
         });
         enabled.Location = new Point(0, 50);
         body.Controls.Add(enabled);
@@ -1781,7 +1780,7 @@ public sealed partial class CustomerServiceForm : Form
             await LoadSelectedLoyaltyAsync();
             await RefreshCustomersAsync();
             _loyaltyHint.Text = result.SalesCount == 0
-                ? "No new eligible sales; points were already awarded for this customer's completed sales."
+                ? "No new eligible sales. Points were already awarded."
                 : $"Awarded {result.AwardedPoints:N0} points from {result.SalesCount} completed sale(s).";
         }
         catch (Exception exception)

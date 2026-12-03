@@ -11,4 +11,8 @@ public sealed class TenantDatabaseGroup
     public string Name { get; set; } = string.Empty;
     public string CompanySize { get; set; } = string.Empty;
     public string LocalDatabasePrefix { get; set; } = string.Empty;
+    /// <summary>Configuration key for this group's local tenant SQL Server connection.</summary>
+    public string LocalConnectionStringName { get; set; } = string.Empty;
+    /// <summary>Configuration key for this group's cloud tenant SQL Server connection.</summary>
+    public string CloudConnectionStringName { get; set; } = string.Empty;
 }

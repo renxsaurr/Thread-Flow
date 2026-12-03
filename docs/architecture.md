@@ -30,8 +30,8 @@ The PDF's example names `Company` and `CompanyDatabase` are represented by Threa
 ## Tenant database plan
 
 - The master database holds platform-wide tenant registry and subscription data.
-- Tenant A, Tenant B, and Tenant C are logical hosting groups for Micro, Small, and Medium companies. The master registry records each company's group and its own business database name.
-- Each company gets one separate business database that contains both ERP and CRM records. Grouping is metadata and a database-name prefix; SQL Server databases remain peers on the configured server and are not nested inside group databases.
+- Tenant A, Tenant B, and Tenant C are logical hosting groups for Micro, Small, and Medium companies. The master registry records each company's group, business database name, and local/cloud SQL Server configuration-key names. Groups provide defaults for new tenants; each tenant stores its own keys so its database can be moved to a separate server. Credentials and endpoint values remain in API configuration, outside the master database.
+- Each company gets one separate business database that contains both ERP and CRM records. The API can route different hosting groups to different SQL Server instances while preserving the tenant schema and migrations. Grouping also supplies a database-name prefix; tenant databases are not nested inside group databases.
 - Local and cloud environments each have a master database and a separate business database for every tenant.
 - Tenant migrations are shared across all tenant business databases; master migrations are separate.
 - Tenant routing is resolved by the API. Clients never submit database connection strings.
@@ -49,7 +49,7 @@ The PDF's example names `Company` and `CompanyDatabase` are represented by Threa
 - Outside Development, tenant routing requires an authenticated identity with a trusted `tenant_id` claim. `UseAuthentication` runs before `TenantResolutionMiddleware`; tenant-scoped API requests fail closed with 401 when the claim is absent.
 - Configure `Authentication:Jwt:SigningKey` outside Development, using at least 32 UTF-8 bytes and keeping the secret outside source control. Development generates an ephemeral key when none is configured, so tokens expire across API restarts.
 - The first platform administrator can be bootstrapped by setting both `Bootstrap:PlatformAdminEmail` and `Bootstrap:PlatformAdminPassword` in environment variables or user secrets. Bootstrap creates an account only when no platform administrator exists and does not reset an existing account.
-- The API looks up the active company tenant in Master, which also records its logical hosting group, selects its configured local/cloud database name, and applies that name to the server connection string before constructing `TenantDbContext`.
+- The API looks up the active company tenant in Master, selects that tenant's local/cloud connection-string key and database name, then connects to that server before constructing `TenantDbContext`. Configure `ConnectionStrings:TenantServerA/B/C` and `TenantCloudServerA/B/C` in the API host. Clients never submit database connection strings.
 - API startup reads the Master database from `ConnectionStrings:MasterErp`; use `ConnectionStrings__MasterErp` to override it outside local development.
 
 ## Local/cloud synchronization

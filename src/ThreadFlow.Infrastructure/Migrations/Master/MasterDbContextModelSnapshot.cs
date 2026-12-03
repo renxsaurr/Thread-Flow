@@ -356,6 +356,11 @@ namespace ThreadFlow.Infrastructure.Migrations.Master
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("CloudConnectionStringName")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<string>("CloudDatabaseName")
                         .IsRequired()
                         .HasMaxLength(128)
@@ -380,6 +385,11 @@ namespace ThreadFlow.Infrastructure.Migrations.Master
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
+                    b.Property<string>("LocalConnectionStringName")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<string>("LocalDatabaseName")
                         .IsRequired()
                         .HasMaxLength(128)
@@ -403,36 +413,42 @@ namespace ThreadFlow.Infrastructure.Migrations.Master
                         new
                         {
                             Id = new Guid("10000000-0000-0000-0000-000000000001"),
+                            CloudConnectionStringName = "TenantCloudServerA",
                             CloudDatabaseName = "db78629",
                             Code = "TENANT-A",
                             CompanySize = "Micro",
                             CreatedAtUtc = new DateTime(2026, 11, 8, 0, 0, 0, 0, DateTimeKind.Utc),
                             DatabaseGroupId = new Guid("20000000-0000-0000-0000-000000000001"),
                             IsActive = true,
+                            LocalConnectionStringName = "TenantServerA",
                             LocalDatabaseName = "ThreadFlow_TenantA",
                             Name = "Tenant A - Micro Company"
                         },
                         new
                         {
                             Id = new Guid("10000000-0000-0000-0000-000000000002"),
+                            CloudConnectionStringName = "TenantCloudServerB",
                             CloudDatabaseName = "db78631",
                             Code = "TENANT-B",
                             CompanySize = "Small",
                             CreatedAtUtc = new DateTime(2026, 11, 8, 0, 0, 0, 0, DateTimeKind.Utc),
                             DatabaseGroupId = new Guid("20000000-0000-0000-0000-000000000002"),
                             IsActive = true,
+                            LocalConnectionStringName = "TenantServerB",
                             LocalDatabaseName = "ThreadFlow_TenantB",
                             Name = "Tenant B - Small Company"
                         },
                         new
                         {
                             Id = new Guid("10000000-0000-0000-0000-000000000003"),
+                            CloudConnectionStringName = "TenantCloudServerC",
                             CloudDatabaseName = "db78630",
                             Code = "TENANT-C",
                             CompanySize = "Medium",
                             CreatedAtUtc = new DateTime(2026, 11, 8, 0, 0, 0, 0, DateTimeKind.Utc),
                             DatabaseGroupId = new Guid("20000000-0000-0000-0000-000000000003"),
                             IsActive = true,
+                            LocalConnectionStringName = "TenantServerC",
                             LocalDatabaseName = "ThreadFlow_TenantC",
                             Name = "Tenant C - Medium Enterprise Company"
                         });
@@ -444,6 +460,11 @@ namespace ThreadFlow.Infrastructure.Migrations.Master
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("CloudConnectionStringName")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<string>("Code")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -453,6 +474,11 @@ namespace ThreadFlow.Infrastructure.Migrations.Master
                         .IsRequired()
                         .HasMaxLength(24)
                         .HasColumnType("nvarchar(24)");
+
+                    b.Property<string>("LocalConnectionStringName")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
 
                     b.Property<string>("LocalDatabasePrefix")
                         .IsRequired()
@@ -478,24 +504,30 @@ namespace ThreadFlow.Infrastructure.Migrations.Master
                         new
                         {
                             Id = new Guid("20000000-0000-0000-0000-000000000001"),
+                            CloudConnectionStringName = "TenantCloudServerA",
                             Code = "TENANT-A",
                             CompanySize = "Micro",
+                            LocalConnectionStringName = "TenantServerA",
                             LocalDatabasePrefix = "ThreadFlow_TenantA",
                             Name = "Tenant A — Micro hosting group"
                         },
                         new
                         {
                             Id = new Guid("20000000-0000-0000-0000-000000000002"),
+                            CloudConnectionStringName = "TenantCloudServerB",
                             Code = "TENANT-B",
                             CompanySize = "Small",
+                            LocalConnectionStringName = "TenantServerB",
                             LocalDatabasePrefix = "ThreadFlow_TenantB",
                             Name = "Tenant B — Small hosting group"
                         },
                         new
                         {
                             Id = new Guid("20000000-0000-0000-0000-000000000003"),
+                            CloudConnectionStringName = "TenantCloudServerC",
                             Code = "TENANT-C",
                             CompanySize = "Medium",
+                            LocalConnectionStringName = "TenantServerC",
                             LocalDatabasePrefix = "ThreadFlow_TenantC",
                             Name = "Tenant C — Medium hosting group"
                         });

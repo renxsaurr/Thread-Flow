@@ -27,8 +27,8 @@ internal sealed class InventoryMaterialsApiClient
         SendNoContentAsync(() => Http.PatchAsJsonAsync($"api/inventory/materials/{id}/status", new SetMaterialStatusRequest(active), ct), ct);
     public Task SetReorderLevelAsync(Guid id, Guid branchId, decimal level, CancellationToken ct = default) =>
         SendNoContentAsync(() => Http.PutAsJsonAsync($"api/inventory/materials/{id}/stock/{branchId}/reorder-level", new SetMaterialReorderLevelRequest(level), ct), ct);
-    public Task AdjustStockAsync(AdjustMaterialStockRequest request, CancellationToken ct = default) =>
-        SendNoContentAsync(() => Http.PostAsJsonAsync("api/inventory/materials/stock/adjustments", request, ct), ct);
+    public Task<AdjustMaterialStockResponse> AdjustStockAsync(AdjustMaterialStockRequest request, CancellationToken ct = default) =>
+        SendAsync<AdjustMaterialStockResponse>(() => Http.PostAsJsonAsync("api/inventory/materials/stock/adjustments", request, ct), ct);
 
     public async Task<List<MaterialPurchaseOrderDto>> GetOrdersAsync(Guid branchId, CancellationToken ct = default)
     {
@@ -92,7 +92,8 @@ internal sealed record MaterialOfferDto(Guid SupplierId, string SupplierName, de
 internal sealed record MaterialOfferRequest(Guid SupplierId, decimal UnitCost);
 internal sealed record ReplaceMaterialOffersRequest(List<MaterialOfferRequest> Offers);
 internal sealed record SetMaterialReorderLevelRequest(decimal ReorderLevel);
-internal sealed record AdjustMaterialStockRequest(Guid BranchId, Guid MaterialId, decimal QuantityChange, string Reason, string? Reference);
+internal sealed record AdjustMaterialStockRequest(Guid BranchId, Guid MaterialId, decimal QuantityChange, string Reason);
+internal sealed record AdjustMaterialStockResponse(string Reference);
 internal sealed record SubmitMaterialOrderApprovalRequest(string? Note);
 internal sealed record SaveMaterialPurchaseOrderLineRequest(Guid MaterialId, decimal Quantity);
 internal sealed record SaveMaterialPurchaseOrderRequest(Guid BranchId, Guid SupplierId, DateTime? ExpectedAtUtc, string? Notes, List<SaveMaterialPurchaseOrderLineRequest> Lines);

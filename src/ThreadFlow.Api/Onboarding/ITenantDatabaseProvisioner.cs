@@ -2,5 +2,8 @@ namespace ThreadFlow.Api.Onboarding;
 
 public interface ITenantDatabaseProvisioner
 {
-    Task ProvisionAsync(string databaseName, CancellationToken cancellationToken);
+    Task ProvisionAsync(
+        string connectionStringName,
+        string databaseName,
+        CancellationToken cancellationToken);
 }

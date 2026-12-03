@@ -22,6 +22,7 @@ public sealed class InventoryOperationsController(
     ICurrentTenantContext currentTenant) : ControllerBase
 {
     [HttpGet("purchase-orders")]
+    [RequireSmallTenantPlan]
     public async Task<ActionResult<IReadOnlyList<PurchaseOrderDto>>> GetPurchaseOrders(
         [FromQuery] Guid branchId, CancellationToken ct)
     {
@@ -49,6 +50,7 @@ public sealed class InventoryOperationsController(
     }
 
     [HttpPost("purchase-orders")]
+    [RequireSmallTenantPlan]
     public async Task<ActionResult<PurchaseOrderDto>> CreatePurchaseOrder(
         [FromBody] SavePurchaseOrderRequest request, CancellationToken ct)
     {
@@ -77,6 +79,7 @@ public sealed class InventoryOperationsController(
     }
 
     [HttpPut("purchase-orders/{id:guid}")]
+    [RequireSmallTenantPlan]
     public async Task<ActionResult<PurchaseOrderDto>> UpdatePurchaseOrder(
         Guid id, [FromBody] SavePurchaseOrderRequest request, CancellationToken ct)
     {
@@ -116,6 +119,7 @@ public sealed class InventoryOperationsController(
     }
 
     [HttpPost("purchase-orders/{id:guid}/submit-approval")]
+    [RequireSmallTenantPlan]
     public async Task<IActionResult> SubmitPurchaseOrderForApproval(
         Guid id, [FromBody] SubmitOrderApprovalRequest request, CancellationToken ct)
     {
@@ -150,6 +154,7 @@ public sealed class InventoryOperationsController(
     }
 
     [HttpPost("purchase-orders/{id:guid}/place")]
+    [RequireSmallTenantPlan]
     public async Task<IActionResult> PlacePurchaseOrder(Guid id, CancellationToken ct)
     {
         var order = await db.PurchaseOrders.SingleOrDefaultAsync(x => x.Id == id, ct);
@@ -169,6 +174,7 @@ public sealed class InventoryOperationsController(
     }
 
     [HttpPost("purchase-orders/{id:guid}/cancel")]
+    [RequireSmallTenantPlan]
     public async Task<IActionResult> CancelPurchaseOrder(Guid id, CancellationToken ct)
     {
         var order = await db.PurchaseOrders.Include(x => x.Lines).SingleOrDefaultAsync(x => x.Id == id, ct);
@@ -187,6 +193,7 @@ public sealed class InventoryOperationsController(
     }
 
     [HttpPost("purchase-orders/{id:guid}/receive")]
+    [RequireSmallTenantPlan]
     public async Task<ActionResult> ReceivePurchaseOrder(
         Guid id, [FromBody] ReceivePurchaseOrderRequest request, CancellationToken ct)
     {
@@ -263,11 +270,12 @@ public sealed class InventoryOperationsController(
         var next = (long)stock.QuantityOnHand + request.QuantityChange;
         if (next < 0 || next > int.MaxValue) return BadRequest(new { error = "Adjustment would result in an invalid stock level." });
         stock.QuantityOnHand = (int)next;
+        var reference = $"ADJ-{Guid.NewGuid():N}".ToUpperInvariant();
         AddMovement(request.BranchId, request.ProductId, request.QuantityChange,
-            request.QuantityChange < 0 ? "Damaged/Write-off" : "Adjustment", request.Reference, request.Reason);
+            request.QuantityChange < 0 ? "Damaged/Write-off" : "Adjustment", reference, request.Reason);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return NoContent();
+        return Ok(new AdjustInventoryStockResponse(reference));
     }
 
     [HttpPost("stock/counts")]
@@ -289,6 +297,7 @@ public sealed class InventoryOperationsController(
     }
 
     [HttpPost("stock/returns")]
+    [RequireSmallTenantPlan]
     public async Task<IActionResult> ReturnToSupplier([FromBody] ReturnInventoryStockRequest request, CancellationToken ct)
     {
         if (!await IsAllowedBranchAsync(request.BranchId, ct)) return Forbid();
@@ -340,16 +349,58 @@ public sealed class InventoryOperationsController(
     public async Task<ActionResult<IReadOnlyList<InventoryStockMovementDto>>> GetMovements([FromQuery] Guid branchId, CancellationToken ct)
     {
         if (!await IsAllowedBranchAsync(branchId, ct)) return Forbid();
-        return Ok(await (from movement in db.InventoryStockMovements.AsNoTracking()
-                         join product in db.Products.AsNoTracking() on movement.ProductId equals product.Id
-                         join branch in db.Branches.AsNoTracking() on movement.BranchId equals branch.Id
-                         where movement.BranchId == branchId || movement.DestinationBranchId == branchId
-                         orderby movement.OccurredAtUtc descending
-                         select new InventoryStockMovementDto(movement.Id, movement.Type, product.Sku, product.Name,
-                             branch.Name, movement.DestinationBranchId == null ? null : db.Branches.Where(b => b.Id == movement.DestinationBranchId).Select(b => b.Name).FirstOrDefault(),
-                             movement.Quantity, movement.DestinationBranchId == branchId ? movement.Quantity : movement.QuantityChange,
-                             movement.Reference, movement.Notes, movement.OccurredAtUtc))
-            .Take(200).ToListAsync(ct));
+        var productMovements = await (from movement in db.InventoryStockMovements.AsNoTracking()
+                                      join product in db.Products.AsNoTracking() on movement.ProductId equals product.Id
+                                      join branch in db.Branches.AsNoTracking() on movement.BranchId equals branch.Id
+                                      where movement.BranchId == branchId || movement.DestinationBranchId == branchId
+                                      orderby movement.OccurredAtUtc descending
+                                      select new InventoryStockMovementDto(movement.Id, movement.Type, product.Sku, product.Name,
+                                          branch.Name, movement.DestinationBranchId == null ? null : db.Branches.Where(b => b.Id == movement.DestinationBranchId).Select(b => b.Name).FirstOrDefault(),
+                                          movement.Quantity, movement.DestinationBranchId == branchId ? movement.Quantity : movement.QuantityChange,
+                                          movement.Reference, movement.Notes, movement.OccurredAtUtc))
+            .Take(200).ToListAsync(ct);
+
+        var materialMovements = await (from movement in db.MaterialStockMovements.AsNoTracking()
+                                       join material in db.InventoryMaterials.AsNoTracking() on movement.MaterialId equals material.Id
+                                       join branch in db.Branches.AsNoTracking() on movement.BranchId equals branch.Id
+                                       where movement.BranchId == branchId
+                                       orderby movement.OccurredAtUtc descending
+                                       select new
+                                       {
+                                           movement.Id,
+                                           movement.Type,
+                                           material.Sku,
+                                           ItemName = material.Name,
+                                           material.UnitOfMeasure,
+                                           BranchName = branch.Name,
+                                           movement.Quantity,
+                                           movement.QuantityChange,
+                                           movement.Reference,
+                                           movement.Notes,
+                                           movement.OccurredAtUtc
+                                       })
+            .Take(200).ToListAsync(ct);
+
+        var materialRows = materialMovements.Select(movement => new InventoryStockMovementDto(
+            movement.Id,
+            movement.Type.StartsWith("Material", StringComparison.OrdinalIgnoreCase)
+                ? movement.Type
+                : $"Material {movement.Type}",
+            movement.Sku,
+            movement.ItemName,
+            movement.BranchName,
+            null,
+            movement.Quantity,
+            movement.QuantityChange,
+            movement.Reference,
+            movement.Notes,
+            movement.OccurredAtUtc,
+            movement.UnitOfMeasure));
+
+        return Ok(productMovements.Concat(materialRows)
+            .OrderByDescending(movement => movement.OccurredAtUtc)
+            .Take(200)
+            .ToList());
     }
 
     private async Task<string?> ValidatePurchaseOrderAsync(SavePurchaseOrderRequest request, CancellationToken ct)
@@ -442,8 +493,9 @@ public sealed record PurchaseOrderLineDto(Guid Id, Guid ProductId, string Sku, s
 public sealed record PurchaseOrderDto(Guid Id, string Number, Guid BranchId, Guid SupplierId, string SupplierName, string Status, DateTime CreatedAtUtc, DateTime? ExpectedAtUtc, DateTime? OrderedAtUtc, string Notes, IReadOnlyList<PurchaseOrderLineDto> Lines);
 public sealed record LowStockDto(Guid ProductId, string Sku, string ProductName, int QuantityOnHand, int ReorderLevel);
 public sealed record SetReorderLevelRequest(int ReorderLevel);
-public sealed record AdjustInventoryStockRequest(Guid BranchId, Guid ProductId, int QuantityChange, string Reason, string? Reference);
+public sealed record AdjustInventoryStockRequest(Guid BranchId, Guid ProductId, int QuantityChange, string Reason);
+public sealed record AdjustInventoryStockResponse(string Reference);
 public sealed record RecordStockCountRequest(Guid BranchId, Guid ProductId, int CountedQuantity, string? Reference, string? Notes);
 public sealed record ReturnInventoryStockRequest(Guid BranchId, Guid ProductId, Guid SupplierId, int Quantity, string Reason, string? Reference);
 public sealed record TransferInventoryStockRequest(Guid FromBranchId, Guid ToBranchId, Guid ProductId, int Quantity, string? Reference, string? Notes);
-public sealed record InventoryStockMovementDto(Guid Id, string Type, string Sku, string ProductName, string BranchName, string? DestinationBranchName, int Quantity, int QuantityChange, string Reference, string Notes, DateTime OccurredAtUtc);
+public sealed record InventoryStockMovementDto(Guid Id, string Type, string Sku, string ItemName, string BranchName, string? DestinationBranchName, decimal Quantity, decimal QuantityChange, string Reference, string Notes, DateTime OccurredAtUtc, string? UnitOfMeasure = null);

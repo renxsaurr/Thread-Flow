@@ -7,7 +7,13 @@ public interface ICurrentTenantContext
     string Code { get; }
     string CompanySize { get; }
     string DatabaseName { get; }
+    string ConnectionStringName { get; }
     bool IsResolved { get; }
 
-    void Set(Guid tenantId, string code, string companySize, string databaseName);
+    void Set(
+        Guid tenantId,
+        string code,
+        string companySize,
+        string databaseName,
+        string connectionStringName);
 }

@@ -41,11 +41,10 @@ public sealed partial class InventoryPurchasingForm
         const DataGridViewAutoSizeColumnMode fill = DataGridViewAutoSizeColumnMode.Fill;
         AddGridColumn(_materialsGrid, nameof(MaterialRow.Sku), "SKU", fit, 100, 80);
         AddGridColumn(_materialsGrid, nameof(MaterialRow.Name), "Material", fill, 160, 120, wrap: true);
-        AddGridColumn(_materialsGrid, nameof(MaterialRow.Unit), "Unit", fit, 70, 65);
-        AddGridColumn(_materialsGrid, nameof(MaterialRow.OnHand), "On hand", fit, 100, 85, format: "N3", alignRight: true);
-        AddGridColumn(_materialsGrid, nameof(MaterialRow.Reserved), "Reserved", fit, 100, 85, format: "N3", alignRight: true);
-        AddGridColumn(_materialsGrid, nameof(MaterialRow.Available), "Available", fit, 100, 85, format: "N3", alignRight: true);
-        AddGridColumn(_materialsGrid, nameof(MaterialRow.ReorderAt), "Reorder at", fit, 100, 90, format: "N3", alignRight: true);
+        AddGridColumn(_materialsGrid, nameof(MaterialRow.OnHand), "On hand", fit, 125, 110, alignRight: true);
+        AddGridColumn(_materialsGrid, nameof(MaterialRow.Reserved), "Reserved", fit, 125, 110, alignRight: true);
+        AddGridColumn(_materialsGrid, nameof(MaterialRow.Available), "Available", fit, 125, 110, alignRight: true);
+        AddGridColumn(_materialsGrid, nameof(MaterialRow.ReorderAt), "Reorder at", fit, 125, 110, alignRight: true);
         AddGridColumn(_materialsGrid, nameof(MaterialRow.Suppliers), "Suppliers", fit, 90, 85);
         AddGridColumn(_materialsGrid, StatusColumn, "Status", fit, 90, 80);
 
@@ -54,14 +53,14 @@ public sealed partial class InventoryPurchasingForm
         AddGridColumn(_materialOrdersGrid, StatusColumn, "Status", fit, 150, 120);
         AddGridColumn(_materialOrdersGrid, nameof(MaterialOrderRow.Created), "Created", fill, 100, 100, format: "g");
         AddGridColumn(_materialOrdersGrid, nameof(MaterialOrderRow.Expected), "Expected", fill, 100, 100, format: "g");
-        AddGridColumn(_materialOrdersGrid, nameof(MaterialOrderRow.Ordered), "Quantity ordered", fit, 130, 115, format: "N3", alignRight: true);
-        AddGridColumn(_materialOrdersGrid, nameof(MaterialOrderRow.Received), "Quantity received", fit, 140, 125, format: "N3", alignRight: true);
+        AddGridColumn(_materialOrdersGrid, nameof(MaterialOrderRow.Ordered), "Quantity ordered", fit, 190, 140, alignRight: true, wrap: true);
+        AddGridColumn(_materialOrdersGrid, nameof(MaterialOrderRow.Received), "Quantity received", fit, 190, 140, alignRight: true, wrap: true);
 
-        AddGridColumn(_materialRequestsGrid, nameof(MaterialRequestRow.Number), "Request", fit, 120, 100);
-        AddGridColumn(_materialRequestsGrid, nameof(MaterialRequestRow.ProductionOrder), "Production order", fit, 140, 120);
+        AddGridColumn(_materialRequestsGrid, nameof(MaterialRequestRow.Number), "Request", fit, 180, 150);
+        AddGridColumn(_materialRequestsGrid, nameof(MaterialRequestRow.ProductionOrder), "Production order", fit, 190, 160);
         AddGridColumn(_materialRequestsGrid, StatusColumn, "Status", fit, 125, 105);
-        AddGridColumn(_materialRequestsGrid, nameof(MaterialRequestRow.Created), "Requested", fill, 110, 100, format: "g");
-        AddGridColumn(_materialRequestsGrid, nameof(MaterialRequestRow.Lines), "Materials", fill, 180, 130, wrap: true);
+        AddGridColumn(_materialRequestsGrid, nameof(MaterialRequestRow.Created), "Date requested", fill, 130, 115, format: "g");
+        AddGridColumn(_materialRequestsGrid, nameof(MaterialRequestRow.Lines), "Materials needed", fill, 230, 190, wrap: true);
     }
 
     private void BuildMaterialsWorkspacePages()
@@ -152,8 +151,12 @@ public sealed partial class InventoryPurchasingForm
         var rows = _materials.Where(x => string.IsNullOrEmpty(query) ||
                 x.Sku.Contains(query, StringComparison.OrdinalIgnoreCase) || x.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 x.UnitOfMeasure.Contains(query, StringComparison.OrdinalIgnoreCase))
-            .Select(x => new MaterialRow(x.Sku, x.Name, x.UnitOfMeasure, x.QuantityOnHand, x.QuantityReserved,
-                x.QuantityAvailable, x.ReorderLevel, x.SupplierCount == 1 ? "1 supplier" : $"{x.SupplierCount} suppliers",
+            .Select(x => new MaterialRow(x.Sku, x.Name,
+                FormatMaterialQuantity(x.QuantityOnHand, x.UnitOfMeasure),
+                FormatMaterialQuantity(x.QuantityReserved, x.UnitOfMeasure),
+                FormatMaterialQuantity(x.QuantityAvailable, x.UnitOfMeasure),
+                FormatMaterialQuantity(x.ReorderLevel, x.UnitOfMeasure),
+                x.SupplierCount == 1 ? "1 supplier" : $"{x.SupplierCount} suppliers",
                 x.IsActive ? "Active" : "Inactive", x)).ToList();
         _materialsGrid.DataSource = null;
         _materialsGrid.DataSource = rows;
@@ -161,7 +164,7 @@ public sealed partial class InventoryPurchasingForm
         if (keep is Guid id) SelectRow<MaterialRow>(_materialsGrid, row => row.Source.Id == id); else ClearGridSelection(_materialsGrid);
         UpdateMaterialActions();
         _materialsHintText = _selectedBranch is null ? "No available branch was found for this account."
-            : query.Length == 0 ? $"{rows.Count} material(s) at {_selectedBranch.Name}. Existing products remain in Products."
+            : query.Length == 0 ? $"{rows.Count} material(s) at {_selectedBranch.Name}."
             : $"Showing {rows.Count} material(s) matching \"{query}\".";
         RefreshHints();
     }
@@ -173,7 +176,9 @@ public sealed partial class InventoryPurchasingForm
                 x.Number.Contains(query, StringComparison.OrdinalIgnoreCase) || x.SupplierName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 x.Status.Contains(query, StringComparison.OrdinalIgnoreCase))
             .Select(x => new MaterialOrderRow(x.Number, x.SupplierName, x.Status, x.CreatedAtUtc.ToLocalTime(),
-                x.ExpectedAtUtc?.ToLocalTime(), x.Lines.Sum(line => line.QuantityOrdered), x.Lines.Sum(line => line.QuantityReceived), x)).ToList();
+                x.ExpectedAtUtc?.ToLocalTime(),
+                FormatMaterialOrderTotals(x.Lines, line => line.QuantityOrdered),
+                FormatMaterialOrderTotals(x.Lines, line => line.QuantityReceived), x)).ToList();
         var keep = _userSelectedGrids.Contains(_materialOrdersGrid) ? CurrentMaterialOrder()?.Id : null;
         _materialOrdersGrid.DataSource = null; _materialOrdersGrid.DataSource = rows;
         SizeColumnsToContent(_materialOrdersGrid);
@@ -181,7 +186,7 @@ public sealed partial class InventoryPurchasingForm
         UpdateMaterialOrderActions();
         _materialOrdersHintText = _selectedBranch is null ? "No available branch was found for this account."
             : rows.Count == 0 ? "No material purchase orders yet. Choose New draft to create one."
-            : $"Showing {rows.Count} material order(s) for {_selectedBranch.Name}. Drafts need Branch Manager approval before they can be placed.";
+            : $"Drafts need {OrderApproverLabel} approval.";
         RefreshHints();
     }
 
@@ -191,17 +196,23 @@ public sealed partial class InventoryPurchasingForm
         var rows = _materialRequests.Where(x => string.IsNullOrEmpty(query) ||
                 x.Number.Contains(query, StringComparison.OrdinalIgnoreCase) || x.ProductionOrderReference.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 x.Status.Contains(query, StringComparison.OrdinalIgnoreCase) || x.Lines.Any(line => line.MaterialName.Contains(query, StringComparison.OrdinalIgnoreCase)))
-            .Select(x => new MaterialRequestRow(x.Number,
-                string.IsNullOrWhiteSpace(x.ProductionOrderReference) ? "—" : x.ProductionOrderReference,
-                x.Status, x.CreatedAtUtc.ToLocalTime(), string.Join(", ", x.Lines.Select(line => $"{line.MaterialName}: {line.QuantityIssued:0.###}/{line.QuantityRequested:0.###} {line.UnitOfMeasure}")), x)).ToList();
+            .Select(x => new MaterialRequestRow(CompactRequestReference(x.Number),
+                CompactRequestReference(x.ProductionOrderReference),
+                x.Status, x.CreatedAtUtc.ToLocalTime(), string.Join(Environment.NewLine, x.Lines.Select(line =>
+                    $"{line.MaterialName} — {FormatMaterialQuantity(line.QuantityRequested, line.UnitOfMeasure)} needed")), x)).ToList();
         var keep = _userSelectedGrids.Contains(_materialRequestsGrid) ? CurrentMaterialRequest()?.Id : null;
         _materialRequestsGrid.DataSource = null; _materialRequestsGrid.DataSource = rows;
         SizeColumnsToContent(_materialRequestsGrid);
+        for (var i = 0; i < rows.Count && i < _materialRequestsGrid.Rows.Count; i++)
+        {
+            _materialRequestsGrid.Rows[i].Cells[nameof(MaterialRequestRow.Number)].ToolTipText = rows[i].Source.Number;
+            _materialRequestsGrid.Rows[i].Cells[nameof(MaterialRequestRow.ProductionOrder)].ToolTipText = rows[i].Source.ProductionOrderReference;
+        }
         if (keep is Guid id) SelectRow<MaterialRequestRow>(_materialRequestsGrid, row => row.Source.Id == id); else ClearGridSelection(_materialRequestsGrid);
         UpdateMaterialRequestActions();
         _materialRequestsHintText = _selectedBranch is null ? "No available branch was found for this account."
             : rows.Count == 0 ? "No material requests yet. New requests from Manufacturing will appear here."
-            : $"Showing {rows.Count} material request(s) for {_selectedBranch.Name}. Reserved stock stays in inventory until issued.";
+            : $"{rows.Count} request(s). Reserved stock stays until issued.";
         RefreshHints();
     }
 
@@ -262,7 +273,7 @@ public sealed partial class InventoryPurchasingForm
         }
         using var dialog = new EditorDialog(existing is null ? "New material" : "Edit material",
             existing is null ? "New raw material" : "Edit raw material",
-            "Materials are tracked separately from finished goods and cannot be sold at the cashier.",
+            "Tracked apart from finished goods; not sold at the cashier.",
             "Save material", form, 2 * FieldRowHeight, SaveAsync);
         dialog.ShowDialog(this);
     }
@@ -289,7 +300,7 @@ public sealed partial class InventoryPurchasingForm
         var price = new NumericUpDown { DecimalPlaces = 2, Minimum = 0, Maximum = 999999999999999.99m, ThousandsSeparator = true };
         var grid = new DataGridView(); StyleGrid(grid);
         AddGridColumn(grid, nameof(MaterialOfferEditRow.Supplier), "Supplier", DataGridViewAutoSizeColumnMode.Fill, 160, 120, wrap: true);
-        AddGridColumn(grid, nameof(MaterialOfferEditRow.UnitCost), "Quoted unit cost", DataGridViewAutoSizeColumnMode.AllCells, 140, 120, format: "C2", alignRight: true);
+        AddGridColumn(grid, nameof(MaterialOfferEditRow.UnitCost), $"Quoted cost / {material.UnitOfMeasure}", DataGridViewAutoSizeColumnMode.AllCells, 160, 135, format: "C2", alignRight: true);
         void Bind() { grid.DataSource = null; grid.DataSource = edits.Select(x => new { x.Supplier, x.UnitCost }).ToList(); }
         Bind();
         var add = MakeSecondaryButton("Add / update price"); add.Size = new Size(180, 36);
@@ -315,7 +326,7 @@ public sealed partial class InventoryPurchasingForm
         remove.Click += (_, _) => { var i = grid.CurrentRow?.Index ?? -1; if (i >= 0 && i < edits.Count) { edits.RemoveAt(i); Bind(); } };
         var fields = MakeFormGrid(1);
         AddField(fields, MakeField("Supplier", supplier), 0, 0);
-        AddField(fields, MakeField(TenantCurrencyFormatter.FieldLabel("Quoted unit cost"), price), 1, 0);
+        AddField(fields, MakeField(TenantCurrencyFormatter.FieldLabel($"Quoted cost per {material.UnitOfMeasure}"), price), 1, 0);
         fields.Dock = DockStyle.Top;
         fields.Height = FieldRowHeight;
         var body = new Panel { BackColor = Palette.BackgroundSecondary.Color };
@@ -324,12 +335,12 @@ public sealed partial class InventoryPurchasingForm
         async Task<string?> SaveAsync()
         {
             if (edits.Any(x => x.UnitCost <= 0))
-                return "Every saved supplier quote must be greater than zero. Update or remove any zero-priced quote before saving.";
+                return "Every quote must be above zero. Fix or remove zero-priced quotes.";
             try { await _materialsApi.SaveOffersAsync(material.Id, edits.Select(x => new MaterialOfferRequest(x.SupplierId, x.UnitCost)).ToList()); await RefreshMaterialsAsync(material.Id); return null; }
             catch (Exception ex) { return DescribeError(ex); }
         }
         using var dialog = new EditorDialog(material.Name, "Material supplier prices",
-            "Set supplier prices for this material.",
+            $"Set supplier prices per {material.UnitOfMeasure}.",
             "Save prices", body, 44 + FieldRowHeight + 180, SaveAsync);
         dialog.ShowDialog(this);
     }
@@ -358,13 +369,11 @@ public sealed partial class InventoryPurchasingForm
         if (_selectedBranch is not { } branch || CurrentMaterial() is not { } material) return;
         var change = new NumericUpDown { DecimalPlaces = 3, Minimum = -999999999999999.999m, Maximum = 999999999999999.999m, Value = 0, ThousandsSeparator = true };
         var reason = new TextBox { MaxLength = 500 };
-        var reference = new TextBox { MaxLength = 80 };
-        var form = MakeFormGrid(3);
-        AddField(form, MakeField("Quantity change (+ adds, − removes)", change, true), 0, 0, span: 2);
+        var form = MakeFormGrid(2);
+        AddField(form, MakeField($"Quantity change (+ adds, − removes) ({material.UnitOfMeasure})", change, true), 0, 0, span: 2);
         AddField(form, MakeField("Reason", reason, true), 0, 1, span: 2);
-        AddField(form, MakeField("Reference (optional)", reference), 0, 2, span: 2);
-        async Task<string?> SaveAsync() { try { await _materialsApi.AdjustStockAsync(new AdjustMaterialStockRequest(branch.Id, material.Id, change.Value, reason.Text.Trim(), reference.Text.Trim())); await RefreshMaterialsAsync(material.Id); await RefreshMaterialRequestsAsync(); return null; } catch (Exception ex) { return DescribeError(ex); } }
-        using var dialog = new EditorDialog("Adjust material stock", material.Name, $"On hand: {material.QuantityOnHand:0.###} {material.UnitOfMeasure}; reserved: {material.QuantityReserved:0.###} {material.UnitOfMeasure}.", "Save adjustment", form, 3 * FieldRowHeight, SaveAsync);
+        async Task<string?> SaveAsync() { try { var result = await _materialsApi.AdjustStockAsync(new AdjustMaterialStockRequest(branch.Id, material.Id, change.Value, reason.Text.Trim())); await RefreshMaterialsAsync(material.Id); await RefreshMaterialRequestsAsync(); _materialsHintText = $"Adjusted {material.Sku} by {FormatMaterialQuantity(change.Value, material.UnitOfMeasure)}. Ref: {result.Reference}."; RefreshHints(); return null; } catch (Exception ex) { return DescribeError(ex); } }
+        using var dialog = new EditorDialog("Adjust material stock", material.Name, $"On hand: {material.QuantityOnHand:0.###} {material.UnitOfMeasure}; reserved: {material.QuantityReserved:0.###} {material.UnitOfMeasure}. Reference generated automatically.", "Save adjustment", form, 2 * FieldRowHeight, SaveAsync);
         dialog.ShowDialog(this);
     }
 
@@ -393,7 +402,7 @@ public sealed partial class InventoryPurchasingForm
             var line = open[i]; var outstanding = line.QuantityIssued - line.QuantityReturned;
             var amount = new NumericUpDown { DecimalPlaces = 3, Minimum = 0, Maximum = outstanding, Value = outstanding, ThousandsSeparator = true };
             inputs[line.Id] = amount;
-            AddField(fields, MakeField($"{line.MaterialName} ({line.UnitOfMeasure}); up to {outstanding:0.###}", amount), 0, i, span: 2);
+            AddField(fields, MakeField($"{line.MaterialName}; up to {FormatMaterialQuantity(outstanding, line.UnitOfMeasure)}", amount), 0, i, span: 2);
         }
         async Task<string?> SaveAsync() { var selected = inputs.Where(x => x.Value.Value > 0).Select(x => new ReturnUnusedMaterialLine(x.Key, x.Value.Value)).ToList(); if (selected.Count == 0) return "Enter at least one return quantity."; try { await _materialsApi.ReturnUnusedAsync(request.Id, new ReturnUnusedMaterialsRequest(selected)); await RefreshMaterialsAsync(); await RefreshMaterialRequestsAsync(); return null; } catch (Exception ex) { return DescribeError(ex); } }
         using var dialog = new EditorDialog("Return unused materials", request.Number, "Enter quantities returned from production to branch inventory.", "Record return", fields, open.Count * FieldRowHeight, SaveAsync);
@@ -426,18 +435,35 @@ public sealed partial class InventoryPurchasingForm
         var lines = existing?.Lines.Select(x => new SaveMaterialPurchaseOrderLineRequest(x.MaterialId, x.QuantityOrdered)).ToList() ?? [];
         supplierBox.Enabled = lines.Count == 0;
         Guid? selectedMaterialId = null;
+        Label? quantityCaption = null;
+        Label? quoteCaption = null;
+        void UpdateQuantityCaption()
+        {
+            var selected = _materials.FirstOrDefault(x => x.Id == selectedMaterialId);
+            if (quantityCaption is not null)
+                quantityCaption.Text = selected is null ? "Quantity *" : $"Quantity ({selected.UnitOfMeasure}) *";
+            if (quoteCaption is not null)
+                quoteCaption.Text = TenantCurrencyFormatter.FieldLabel(selected is null
+                    ? "Supplier quote (read-only)"
+                    : $"Supplier quote per {selected.UnitOfMeasure} (read-only)");
+        }
         List<MaterialDto> BuildChoices() => _materials.Where(x => (x.IsActive || existing?.Lines.Any(line => line.MaterialId == x.Id) == true) && quotes.ContainsKey(x.Id))
             .OrderBy(x => x.Name).ToList();
-        void BindChoices(Guid? keep = null) { var options = BuildChoices(); materialBox.DataSource = null; materialBox.DataSource = options; materialBox.DisplayMember = nameof(MaterialDto.Name); materialBox.ValueMember = nameof(MaterialDto.Id); var i = keep is Guid id ? options.FindIndex(x => x.Id == id) : -1; if (i < 0) i = 0; if (materialBox.IsHandleCreated && options.Count > 0) materialBox.SelectedIndex = i; selectedMaterialId = options.Count == 0 ? null : options[i].Id; quote.Text = selectedMaterialId is Guid mid && quotes.TryGetValue(mid, out var cost) ? TenantCurrencyFormatter.Format(cost) : "No saved supplier price"; }
+        void BindChoices(Guid? keep = null) { var options = BuildChoices(); materialBox.DataSource = null; materialBox.DataSource = options; materialBox.DisplayMember = nameof(MaterialDto.Name); materialBox.ValueMember = nameof(MaterialDto.Id); var i = keep is Guid id ? options.FindIndex(x => x.Id == id) : -1; if (i < 0) i = 0; if (materialBox.IsHandleCreated && options.Count > 0) materialBox.SelectedIndex = i; selectedMaterialId = options.Count == 0 ? null : options[i].Id; quote.Text = selectedMaterialId is Guid mid && quotes.TryGetValue(mid, out var cost) ? TenantCurrencyFormatter.Format(cost) : "No saved supplier price"; UpdateQuantityCaption(); }
         BindChoices();
         var grid = new DataGridView(); StyleGrid(grid);
         AddGridColumn(grid, nameof(MaterialOrderLineEditRow.Sku), "SKU", DataGridViewAutoSizeColumnMode.AllCells, 100, 80);
         AddGridColumn(grid, nameof(MaterialOrderLineEditRow.Material), "Material", DataGridViewAutoSizeColumnMode.Fill, 160, 120, wrap: true);
-        AddGridColumn(grid, nameof(MaterialOrderLineEditRow.Quantity), "Quantity", DataGridViewAutoSizeColumnMode.AllCells, 110, 90, format: "N3", alignRight: true);
+        AddGridColumn(grid, nameof(MaterialOrderLineEditRow.Quantity), "Quantity", DataGridViewAutoSizeColumnMode.AllCells, 140, 120, alignRight: true);
         AddGridColumn(grid, nameof(MaterialOrderLineEditRow.UnitCost), "Unit cost", DataGridViewAutoSizeColumnMode.AllCells, 105, 95, format: "C2", alignRight: true);
-        void BindLines() { grid.DataSource = null; grid.DataSource = lines.Select(line => { var m = _materials.FirstOrDefault(x => x.Id == line.MaterialId); return new MaterialOrderLineEditRow(m?.Sku ?? "—", m?.Name ?? "Unknown material", line.Quantity, m?.UnitOfMeasure ?? "", quotes.GetValueOrDefault(line.MaterialId, existing?.Lines.FirstOrDefault(x => x.MaterialId == line.MaterialId)?.UnitCost ?? 0m)); }).ToList(); }
+        void BindLines() { grid.DataSource = null; grid.DataSource = lines.Select(line => { var m = _materials.FirstOrDefault(x => x.Id == line.MaterialId); return new MaterialOrderLineEditRow(m?.Sku ?? "—", m?.Name ?? "Unknown material", FormatMaterialQuantity(line.Quantity, m?.UnitOfMeasure), quotes.GetValueOrDefault(line.MaterialId, existing?.Lines.FirstOrDefault(x => x.MaterialId == line.MaterialId)?.UnitCost ?? 0m)); }).ToList(); }
         BindLines();
-        materialBox.SelectedIndexChanged += (_, _) => { if (materialBox.SelectedItem is MaterialDto selected) selectedMaterialId = selected.Id; quote.Text = selectedMaterialId is Guid mid && quotes.TryGetValue(mid, out var cost) ? TenantCurrencyFormatter.Format(cost) : "No saved supplier price"; };
+        var quantityField = MakeField("Quantity", quantity, true);
+        quantityCaption = quantityField.Controls.OfType<Label>().FirstOrDefault();
+        var quoteField = MakeField(TenantCurrencyFormatter.FieldLabel("Supplier quote (read-only)"), quote);
+        quoteCaption = quoteField.Controls.OfType<Label>().FirstOrDefault();
+        UpdateQuantityCaption();
+        materialBox.SelectedIndexChanged += (_, _) => { if (materialBox.SelectedItem is MaterialDto selected) selectedMaterialId = selected.Id; quote.Text = selectedMaterialId is Guid mid && quotes.TryGetValue(mid, out var cost) ? TenantCurrencyFormatter.Format(cost) : "No saved supplier price"; UpdateQuantityCaption(); };
         var supplierSelectionReady = false;
         supplierBox.SelectedIndexChanged += async (_, _) =>
         {
@@ -463,8 +489,8 @@ public sealed partial class InventoryPurchasingForm
         AddField(fields, MakeField("Supplier", supplierBox, true), 0, 0);
         AddField(fields, MakeField("Expected delivery (optional)", expected), 1, 0);
         AddField(fields, MakeField("Material to add", materialBox, true), 0, 1, span: 2);
-        AddField(fields, MakeField("Quantity", quantity, true), 0, 2);
-        AddField(fields, MakeField(TenantCurrencyFormatter.FieldLabel("Supplier quote (read-only)"), quote), 1, 2);
+        AddField(fields, quantityField, 0, 2);
+        AddField(fields, quoteField, 1, 2);
         AddField(fields, MakeField("Notes (optional)", notes), 0, 3, span: 2);
         fields.Dock = DockStyle.Top;
         fields.Height = 4 * FieldRowHeight;
@@ -479,7 +505,7 @@ public sealed partial class InventoryPurchasingForm
                 var saved = await _materialsApi.SaveOrderAsync(existing?.Id, new SaveMaterialPurchaseOrderRequest(branch.Id, supplierId, expected.Value?.ToUniversalTime(), notes.Text.Trim(), lines));
                 await RefreshMaterialOrdersAsync();
                 _materialOrdersHintText = existing is not null && existing.Status is "PendingApproval" or "Approved"
-                    ? $"Updated {saved.Number}. Its previous approval was invalidated; submit it for approval again."
+                    ? $"Updated {saved.Number}. Submit it for approval again."
                     : existing is null ? $"Saved draft {saved.Number}." : $"Updated draft {saved.Number}.";
                 RefreshHints();
                 return null;
@@ -511,23 +537,23 @@ public sealed partial class InventoryPurchasingForm
         };
         var form = MakeFormGrid(1);
         form.RowStyles[0] = new RowStyle(SizeType.Absolute, 22 + noteFrameHeight + 4);
-        AddField(form, MakeField("Note for the Branch Manager", note, required: true, frameHeight: noteFrameHeight), 0, 0, span: 2);
+        AddField(form, MakeField($"Note for the {OrderApproverLabel}", note, required: true, frameHeight: noteFrameHeight), 0, 0, span: 2);
         async Task<string?> SaveAsync()
         {
             if (note.Text.Trim().Length < 3)
-                return "Enter a note of at least 3 characters so the manager can review the request.";
+                return $"Enter a note of at least 3 characters so the {OrderApproverLabel} can review the request.";
             try
             {
                 await _materialsApi.SubmitOrderForApprovalAsync(order.Id, note.Text.Trim());
                 await RefreshMaterialOrdersAsync();
-                _materialOrdersHintText = $"{order.Number} is waiting for Branch Manager approval.";
+                _materialOrdersHintText = $"{order.Number} is waiting for approval from the {OrderApproverLabel}.";
                 RefreshHints();
                 return null;
             }
             catch (Exception ex) { return DescribeError(ex); }
         }
         using var dialog = new EditorDialog("Submit material order", order.Number,
-            $"{order.SupplierName}. Not placed until the Branch Manager approves.",
+            $"Needs {OrderApproverLabel} approval before placing.",
             "Submit for approval", form, 22 + noteFrameHeight + 12, SaveAsync);
         dialog.ShowDialog(this);
     }
@@ -577,7 +603,8 @@ public sealed partial class InventoryPurchasingForm
         grid.EditMode = DataGridViewEditMode.EditOnEnter;
         AddGridColumn(grid, nameof(MaterialReceiveRow.Sku), "SKU", DataGridViewAutoSizeColumnMode.AllCells, 100, 80);
         AddGridColumn(grid, nameof(MaterialReceiveRow.Material), "Material", DataGridViewAutoSizeColumnMode.Fill, 160, 120, wrap: true);
-        AddGridColumn(grid, nameof(MaterialReceiveRow.Remaining), "Remaining", DataGridViewAutoSizeColumnMode.AllCells, 110, 95, format: "N3", alignRight: true);
+        AddGridColumn(grid, nameof(MaterialReceiveRow.Unit), "Unit", DataGridViewAutoSizeColumnMode.AllCells, 90, 75);
+        AddGridColumn(grid, nameof(MaterialReceiveRow.RemainingDisplay), "Remaining", DataGridViewAutoSizeColumnMode.AllCells, 150, 130, alignRight: true);
         // Auto-size to the header and values: a fixed width clips "Received" at larger font scaling.
         var receiveColumn = new DataGridViewTextBoxColumn { Name = nameof(MaterialReceiveRow.ReceiveNow), HeaderText = "Received", DataPropertyName = nameof(MaterialReceiveRow.ReceiveNow), AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells, MinimumWidth = 100, DefaultCellStyle = { Format = "N3", Alignment = DataGridViewContentAlignment.MiddleRight } };
         receiveColumn.ReadOnly = false;
@@ -595,7 +622,7 @@ public sealed partial class InventoryPurchasingForm
             grid.EndEdit();
             var lines = rows.Where(x => x.ReceiveNow > 0).Select(x => new ReceiveMaterialPurchaseOrderLineRequest(x.LineId, x.ReceiveNow)).ToList();
             if (lines.Count == 0) return "Enter at least one received quantity.";
-            if (lines.Any(x => x.Quantity > rows.Single(y => y.LineId == x.PurchaseOrderLineId).Remaining)) return "A received quantity cannot exceed the remaining amount.";
+            if (lines.Any(x => x.Quantity > rows.Single(y => y.LineId == x.PurchaseOrderLineId).RemainingQuantity)) return "A received quantity cannot exceed the remaining amount.";
             try
             {
                 await _materialsApi.ReceiveOrderAsync(order.Id, new ReceiveMaterialPurchaseOrderRequest(reference.Text.Trim(), lines));
@@ -612,17 +639,38 @@ public sealed partial class InventoryPurchasingForm
         dialog.ShowDialog(this);
     }
 
-    private sealed record MaterialRow(string Sku, string Name, string Unit, decimal OnHand, decimal Reserved, decimal Available, decimal ReorderAt, string Suppliers, string Status, MaterialDto Source);
-    private sealed record MaterialOrderRow(string Number, string Supplier, string Status, DateTime Created, DateTime? Expected, decimal Ordered, decimal Received, MaterialPurchaseOrderDto Source);
+    private static string FormatMaterialQuantity(decimal quantity, string? unit) =>
+        string.IsNullOrWhiteSpace(unit) ? $"{quantity:N3}" : $"{quantity:N3} {unit}";
+
+    private static string FormatMaterialOrderTotals(IEnumerable<MaterialPurchaseOrderLineDto> lines,
+        Func<MaterialPurchaseOrderLineDto, decimal> quantity)
+    {
+        var totals = lines.GroupBy(line => line.UnitOfMeasure, StringComparer.OrdinalIgnoreCase)
+            .Select(group => FormatMaterialQuantity(group.Sum(quantity), group.Key));
+        return string.Join(", ", totals);
+    }
+
+    private static string CompactRequestReference(string? reference)
+    {
+        if (string.IsNullOrWhiteSpace(reference)) return "—";
+        var parts = reference.Split('-', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 3 && parts[1].Length == 14 && parts[2].Length >= 4 && parts[1].All(char.IsDigit))
+            return $"{parts[0]}-{parts[1][..8]}-{parts[1][8..]}-{parts[2][..4]}";
+        return reference;
+    }
+
+    private sealed record MaterialRow(string Sku, string Name, string OnHand, string Reserved, string Available, string ReorderAt, string Suppliers, string Status, MaterialDto Source);
+    private sealed record MaterialOrderRow(string Number, string Supplier, string Status, DateTime Created, DateTime? Expected, string Ordered, string Received, MaterialPurchaseOrderDto Source);
     private sealed record MaterialRequestRow(string Number, string ProductionOrder, string Status, DateTime Created, string Lines, MaterialRequestDto Source);
-    private sealed record MaterialOrderLineEditRow(string Sku, string Material, decimal Quantity, string Unit, decimal UnitCost);
+    private sealed record MaterialOrderLineEditRow(string Sku, string Material, string Quantity, decimal UnitCost);
     private sealed class MaterialReceiveRow(Guid lineId, string sku, string material, string unit, decimal remaining, decimal receiveNow)
     {
         public Guid LineId { get; } = lineId;
         public string Sku { get; } = sku;
         public string Material { get; } = material;
         public string Unit { get; } = unit;
-        public decimal Remaining { get; } = remaining;
+        public decimal RemainingQuantity { get; } = remaining;
+        public string RemainingDisplay => FormatMaterialQuantity(RemainingQuantity, Unit);
         public decimal ReceiveNow { get; set; } = receiveNow;
     }
     private sealed class MaterialOfferEditRow(Guid supplierId, string supplier, decimal unitCost)

@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using ThreadFlow.Api.Tenancy;
 using ThreadFlow.Domain.Modules.Approvals;
 using ThreadFlow.Domain.Modules.Inventory;
 using ThreadFlow.Infrastructure.Tenancy;
@@ -93,9 +94,10 @@ public sealed record OrderApprovalDetail(
     IReadOnlyList<OperationalRequestEventRow> Events);
 
 /// <summary>
-/// Branch-scoped approval requests for supplier orders. Raising one only records the request and
-/// moves the draft to PendingApproval; approving it marks the draft Approved so Inventory/Purchasing
-/// can place it. Neither decision changes stock or places an order.
+/// Branch-scoped approval requests for supplier orders. Small tenants route them to the Tenant
+/// Owner because they have no Branch Manager; Medium tenants route them to the Branch Manager while
+/// keeping the same company-wide owner approval queue available. Raising one only records the
+/// request and moves the draft to PendingApproval; approval does not place the order or move stock.
 /// </summary>
 public sealed class OperationalRequestService(
     TenantDbContext db,
@@ -117,8 +119,11 @@ public sealed class OperationalRequestService(
     {
         var type = NormalizeType(command.RequestType);
         var reason = command.Reason?.Trim() ?? string.Empty;
+        var approver = TenantPlanFeatures.SupportsBranches(currentTenant.CompanySize)
+            ? "Branch Manager"
+            : "Tenant Owner";
         if (reason.Length < 3 || reason.Length > 500)
-            throw new ArgumentException("Enter a note of 3 to 500 characters for the Branch Manager.");
+            throw new ArgumentException($"Enter a note of 3 to 500 characters for the {approver}.");
         if (command.RelatedRecordId is not Guid orderId)
             throw new ArgumentException("Choose the draft purchase order to submit.");
 

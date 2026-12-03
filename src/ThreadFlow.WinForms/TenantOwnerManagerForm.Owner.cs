@@ -32,6 +32,7 @@ public sealed partial class TenantOwnerManagerForm
     private readonly Label _overviewEmpty = new();
     private readonly Label _overviewDetailHeading = new();
     private readonly Label _overviewStatus = new();
+    private List<CompanyOverviewRowDto> _overviewDetailRows = [];
     private CompanyOverviewMetric? _selectedOverviewMetric;
     private int _overviewRequestVersion;
 
@@ -43,6 +44,7 @@ public sealed partial class TenantOwnerManagerForm
     private readonly RoundedButton _reviewApproval = MakePrimaryButton("Review & decide");
     private readonly DataGridView _approvalsGrid = new();
     private readonly Panel _approvalsGridCard = new();
+    private readonly Panel _approvalsFooterDivider = new();
     private readonly Label _approvalsStatus = new();
     private List<ApprovalGridRow> _approvalRows = [];
     private bool _approvalReloading;
@@ -85,7 +87,6 @@ public sealed partial class TenantOwnerManagerForm
     // Performance. The Charts view alone uses a scrollable canvas.
     private readonly Panel _insightsScroll = new();
     private readonly Panel _chartsCanvas = new();
-    private readonly ChartsScrollGutter _chartsScrollGutter = new();
     private readonly TableLayoutPanel _insightsFilters = new();
     private readonly InsightsViewSwitch _insightsViewSwitch = new();
     private readonly Label _chartsScope = new();
@@ -106,9 +107,7 @@ public sealed partial class TenantOwnerManagerForm
     private bool _insightsArranging;
     private bool? _insightsFiltersNarrow;
 
-    // Retention page: saved follow-up plans, kept apart from the customer insights.
-    private readonly Label _retentionHeading = new();
-    private readonly Label _retentionCaption = new();
+    // Retention page: follow-up actions, kept apart from the customer insights.
     private readonly RoundedButton _retentionRefresh = MakeSecondaryButton("Refresh actions");
     private readonly RoundedButton _newRetentionAction = MakePrimaryButton("New retention action");
     private readonly RoundedButton _editRetentionAction = MakeSecondaryButton("Edit plan");
@@ -230,7 +229,9 @@ public sealed partial class TenantOwnerManagerForm
 
         var scope = new Label
         {
-            Text = "Company-wide view · every branch, including Main Branch · completed sales only · last 30 days.",
+            Text = _canManageBranches
+                ? "All branches · completed sales only · last 30 days."
+                : "Completed sales only · last 30 days.",
             Font = SubtitleFont,
             ForeColor = Palette.TextSecondary.Color,
             BackColor = Color.Transparent,
@@ -253,7 +254,8 @@ public sealed partial class TenantOwnerManagerForm
             ColumnCount = _overviewTiles.Count,
             RowCount = 1,
             BackColor = Palette.BackgroundSecondary.Color,
-            Padding = Padding.Empty
+            Padding = Padding.Empty,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
         stats.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var tiles = _overviewTiles.OrderBy(pair => (int)pair.Key).Select(pair => pair.Value).ToArray();
@@ -316,6 +318,9 @@ public sealed partial class TenantOwnerManagerForm
     private void BuildApprovalsPage(int contentWidth)
     {
         const int rowHeight = 82;
+        const int footerHeight = 112;
+        const int filterGap = 24;
+        const int actionButtonWidth = 170;
         var top = HeaderHeight;
 
         _approvalKind.Items.AddRange(["Order approvals", "Sale changes"]);
@@ -339,12 +344,22 @@ public sealed partial class TenantOwnerManagerForm
         };
 
         var controls = new List<Control>();
-        controls.AddRange(MakeField("Request type", _approvalKind, new Point(ContentLeft, top), 210));
-        controls.AddRange(MakeField("Branch", _approvalBranch, new Point(ContentLeft + 230, top), 230));
-        controls.AddRange(MakeField("Status", _approvalStatus, new Point(ContentLeft + 480, top), 160));
+        var filterCount = _canManageBranches ? 3 : 2;
+        var filterWidth = (contentWidth - filterGap * (filterCount - 1)) / filterCount;
+        var filterX = ContentLeft;
+        controls.AddRange(MakeField("Request type", _approvalKind, new Point(filterX, top), filterWidth));
+        filterX += filterWidth + filterGap;
+        if (_canManageBranches)
+        {
+            controls.AddRange(MakeField("Branch", _approvalBranch, new Point(filterX, top), filterWidth));
+            filterX += filterWidth + filterGap;
+        }
+        controls.AddRange(MakeField("Status", _approvalStatus, new Point(filterX, top), filterWidth));
 
-        _approvalsRefresh.Location = new Point(ContentLeft + 660, top + 22);
-        _approvalsRefresh.Size = new Size(120, ButtonHeight);
+        // Keep the Refresh control consistent with the Overview page.
+        _approvalsRefresh.Location = new Point(FormWidth - SideMargin - 110, 40);
+        _approvalsRefresh.Size = new Size(110, 36);
+        _approvalsRefresh.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _approvalsRefresh.Click += async (_, _) => await LoadApprovalsAsync();
         controls.Add(_approvalsRefresh);
 
@@ -361,14 +376,20 @@ public sealed partial class TenantOwnerManagerForm
         _approvalsGrid.SelectionChanged += (_, _) => UpdateApprovalButtons();
 
         _approvalsGridCard.Location = new Point(ContentLeft, top + rowHeight + 14);
-        _approvalsGridCard.Size = new Size(contentWidth, FormHeight - (top + rowHeight + 14) - 112);
+        _approvalsGridCard.Size = new Size(contentWidth, FormHeight - (top + rowHeight + 14) - footerHeight);
         _approvalsGridCard.BackColor = Palette.BackgroundSecondary.Color;
         _approvalsGridCard.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         _approvalsGridCard.Controls.Add(_approvalsGrid);
         controls.Add(_approvalsGridCard);
 
-        _reviewApproval.Location = new Point(FormWidth - SideMargin - 170, FormHeight - 72);
-        _reviewApproval.Size = new Size(170, ButtonHeight);
+        _approvalsFooterDivider.BackColor = BrandTints.iceBlue.Color;
+        _approvalsFooterDivider.Location = new Point(ContentLeft, FormHeight - footerHeight + 16);
+        _approvalsFooterDivider.Size = new Size(contentWidth, 1);
+        _approvalsFooterDivider.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+        controls.Add(_approvalsFooterDivider);
+
+        _reviewApproval.Location = new Point(FormWidth - SideMargin - actionButtonWidth, FormHeight - 72);
+        _reviewApproval.Size = new Size(actionButtonWidth, ButtonHeight);
         _reviewApproval.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         _reviewApproval.Enabled = false;
         _reviewApproval.Click += async (_, _) => await ReviewSelectedApprovalAsync();
@@ -383,7 +404,7 @@ public sealed partial class TenantOwnerManagerForm
 
     private void BuildPromotionsPage(int contentWidth)
     {
-        const int footerHeight = 136;
+        const int footerHeight = 112;
         var controls = new List<Control>();
 
         _promotionsRefresh.Location = new Point(FormWidth - SideMargin - 110, 40);
@@ -431,21 +452,21 @@ public sealed partial class TenantOwnerManagerForm
         var editLeft = newLeft - buttonGap - 130;
         var toggleLeft = editLeft - buttonGap - 120;
 
-        _togglePromotion.Location = new Point(toggleLeft, FormHeight - 102);
+        _togglePromotion.Location = new Point(toggleLeft, FormHeight - 72);
         _togglePromotion.Size = new Size(120, ButtonHeight);
         _togglePromotion.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         _togglePromotion.Enabled = false;
         _togglePromotion.Click += async (_, _) => await TogglePromotionAsync();
         controls.Add(_togglePromotion);
 
-        _editPromotion.Location = new Point(editLeft, FormHeight - 102);
+        _editPromotion.Location = new Point(editLeft, FormHeight - 72);
         _editPromotion.Size = new Size(130, ButtonHeight);
         _editPromotion.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         _editPromotion.Enabled = false;
         _editPromotion.Click += async (_, _) => await EditSelectedPromotionAsync();
         controls.Add(_editPromotion);
 
-        _newPromotion.Location = new Point(newLeft, FormHeight - 102);
+        _newPromotion.Location = new Point(newLeft, FormHeight - 72);
         _newPromotion.Size = new Size(140, ButtonHeight);
         _newPromotion.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         _newPromotion.Click += async (_, _) => await OpenNewPromotionAsync();
@@ -471,28 +492,28 @@ public sealed partial class TenantOwnerManagerForm
         _companyBranch.Items.Add(new OwnerBranchOption(null, "All branches"));
         _companyBranch.SelectedIndex = 0;
 
-        // The date range, branch filter and report action share one row that grows with the
-        // window: two equal date fields, the branch selector, then the action on the same line.
+        // Tenant C has branch reporting, so it keeps the branch selector. Lay out its four
+        // filters on the same equal-width columns and gutters as its four KPI cards. Tenant B
+        // uses three evenly spaced company-wide filters without a branch selector.
+        var hasBranchFilter = _canManageBranches;
+        const int performanceColumnGap = 12;
         var filters = new TableLayoutPanel
         {
             Location = new Point(ContentLeft, top),
             Size = new Size(contentWidth, filterHeight),
-            ColumnCount = 4,
             RowCount = 2,
             BackColor = Palette.BackgroundSecondary.Color,
             Padding = Padding.Empty,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 22));
+        ConfigureEqualColumnsWithGaps(filters, hasBranchFilter ? 4 : 3, performanceColumnGap);
         filters.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
         filters.RowStyles.Add(new RowStyle(SizeType.Absolute, ButtonHeight + 2));
 
-        AddFilterCell(filters, 0, "From date", _companyFrom, 14);
-        AddFilterCell(filters, 1, "To date", _companyTo, 14);
-        AddFilterCell(filters, 2, "Branch", _companyBranch, 14);
+        AddFilterCell(filters, 0, "From date", _companyFrom, 0);
+        AddFilterCell(filters, 2, "To date", _companyTo, 0);
+        if (hasBranchFilter)
+            AddFilterCell(filters, 4, "Branch", _companyBranch, 0);
 
         // A report belongs to the filters it was loaded with, so changing the branch clears it
         // instead of leaving figures on screen that no longer match the selector.
@@ -502,11 +523,11 @@ public sealed partial class TenantOwnerManagerForm
         _loadCompanyPerformance.Dock = DockStyle.Fill;
         _loadCompanyPerformance.Margin = Padding.Empty;
         _loadCompanyPerformance.Click += async (_, _) => await LoadCompanyPerformanceAsync();
-        filters.Controls.Add(_loadCompanyPerformance, 3, 1);
+        filters.Controls.Add(_loadCompanyPerformance, hasBranchFilter ? 6 : 4, 1);
         controls.Add(filters);
 
-        // Four equal KPI cards across the whole content width. Each card selects the metric the
-        // branch comparison shows.
+        // Four equal KPI cards across the whole content width. Each card selects the metric shown
+        // in the table below (branch comparison for Tenant C, metric details for Tenant B).
         _companyTiles[CompanyPerformanceMetric.GrossSales] = _companyGross;
         _companyTiles[CompanyPerformanceMetric.NetSales] = _companyNet;
         _companyTiles[CompanyPerformanceMetric.Refunds] = _companyRefunds;
@@ -516,22 +537,26 @@ public sealed partial class TenantOwnerManagerForm
         {
             Location = new Point(ContentLeft, top + filterHeight + 14),
             Size = new Size(contentWidth, kpiHeight),
-            ColumnCount = _companyTiles.Count,
+            ColumnCount = hasBranchFilter ? 0 : _companyTiles.Count,
             RowCount = 1,
             BackColor = Palette.BackgroundSecondary.Color,
             Padding = Padding.Empty,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
+        if (hasBranchFilter)
+            ConfigureEqualColumnsWithGaps(kpis, _companyTiles.Count, performanceColumnGap);
         kpis.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var cards = _companyTiles.OrderBy(pair => (int)pair.Key).ToArray();
         for (var i = 0; i < cards.Length; i++)
         {
-            kpis.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / cards.Length));
+            if (!hasBranchFilter)
+                kpis.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / cards.Length));
             var card = cards[i].Value;
             card.Dock = DockStyle.Fill;
-            card.Margin = new Padding(
-                i == 0 ? 0 : 6, 0, i == cards.Length - 1 ? 0 : 6, 0);
-            kpis.Controls.Add(card, i, 0);
+            card.Margin = hasBranchFilter
+                ? Padding.Empty
+                : new Padding(i == 0 ? 0 : 6, 0, i == cards.Length - 1 ? 0 : 6, 0);
+            kpis.Controls.Add(card, hasBranchFilter ? i * 2 : i, 0);
         }
 
         _companyGross.Detail = "before discounts";
@@ -550,14 +575,15 @@ public sealed partial class TenantOwnerManagerForm
         controls.Add(kpis);
 
         var headingTop = top + filterHeight + 14 + kpiHeight + 18;
-        _companyComparisonHeading.Text = "BRANCH COMPARISON";
+        _companyComparisonHeading.Text = hasBranchFilter ? "BRANCH COMPARISON" : "METRIC DETAILS";
         _companyComparisonHeading.Font = SectionFont;
         _companyComparisonHeading.ForeColor = Palette.TextPrimary.Color;
         _companyComparisonHeading.BackColor = Color.Transparent;
         _companyComparisonHeading.AutoSize = false;
         _companyComparisonHeading.TextAlign = ContentAlignment.MiddleLeft;
         _companyComparisonHeading.Location = new Point(ContentLeft, headingTop);
-        _companyComparisonHeading.Size = new Size(contentWidth - 160, 26);
+        _companyComparisonHeading.Size = new Size(
+            contentWidth - (hasBranchFilter ? 160 : 8), 26);
         _companyComparisonHeading.Anchor =
             AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         controls.Add(_companyComparisonHeading);
@@ -566,8 +592,10 @@ public sealed partial class TenantOwnerManagerForm
         _companyViewRecords.Size = new Size(140, 34);
         _companyViewRecords.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _companyViewRecords.Enabled = false;
+        _companyViewRecords.Visible = hasBranchFilter;
         _companyViewRecords.Click += (_, _) => OpenCompanyRecords();
-        controls.Add(_companyViewRecords);
+        if (hasBranchFilter)
+            controls.Add(_companyViewRecords);
 
         StyleGrid(_companyBranchGrid);
         _companyBranchGrid.Dock = DockStyle.Fill;
@@ -575,13 +603,14 @@ public sealed partial class TenantOwnerManagerForm
         _companyBranchGrid.SelectionChanged += (_, _) => UpdateCompanyRecordAction();
         _companyBranchGrid.CellDoubleClick += (_, e) =>
         {
-            if (e.RowIndex >= 0)
+            if (hasBranchFilter && e.RowIndex >= 0)
                 OpenCompanyRecords();
         };
 
-        _companyComparisonEmpty.Text =
-            "Load a report, then choose a KPI card to compare branches. " +
-            "Select a branch row to view its source records.";
+        _companyComparisonEmpty.Text = hasBranchFilter
+            ? "Load a report, then choose a KPI card to compare branches. " +
+              "Select a branch row to view its source records."
+            : "Load a report, then choose a KPI card to view its details.";
         _companyComparisonEmpty.Font = SubtitleFont;
         _companyComparisonEmpty.ForeColor = Palette.TextSecondary.Color;
         _companyComparisonEmpty.BackColor = Palette.BackgroundSecondary.Color;
@@ -631,6 +660,21 @@ public sealed partial class TenantOwnerManagerForm
         }, column, inputRow);
     }
 
+    /// <summary>Creates equal control columns separated by fixed gutters in a table layout.</summary>
+    private static void ConfigureEqualColumnsWithGaps(
+        TableLayoutPanel table,
+        int controlColumnCount,
+        int gapWidth)
+    {
+        table.ColumnCount = controlColumnCount * 2 - 1;
+        for (var column = 0; column < table.ColumnCount; column++)
+        {
+            table.ColumnStyles.Add(column % 2 == 0
+                ? new ColumnStyle(SizeType.Percent, 100f / controlColumnCount)
+                : new ColumnStyle(SizeType.Absolute, gapWidth));
+        }
+    }
+
     private void BuildInsightsPage(int contentWidth)
     {
         var insightControls = new List<Control>();
@@ -644,15 +688,6 @@ public sealed partial class TenantOwnerManagerForm
         _insightsScroll.HorizontalScroll.Visible = false;
         _insightsScroll.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         _insightsScroll.Resize += (_, _) => ArrangeInsightsPage();
-        _insightsScroll.Scroll += (_, _) => UpdateChartsScrollGutter();
-        _chartsScrollGutter.BackColor = Color.White;
-        _chartsScrollGutter.Visible = false;
-        _chartsScrollGutter.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Right;
-        _chartsScrollGutter.ScrollRequested += (_, offset) =>
-        {
-            _insightsScroll.AutoScrollPosition = new Point(0, offset);
-            UpdateChartsScrollGutter();
-        };
 
         _chartsCanvas.BackColor = Color.White;
         _chartsCanvas.Location = Point.Empty;
@@ -749,7 +784,7 @@ public sealed partial class TenantOwnerManagerForm
 
         _insightsScroll.Controls.Add(_chartsCanvas);
         _insightsPageControls = [
-            .. _insightsContentControls, _insightsScroll, _chartsScrollGutter, _insightsViewSwitch
+            .. _insightsContentControls, _insightsScroll, _insightsViewSwitch
         ];
         SetInsightsMode(InsightsMode.Insights);
     }
@@ -761,30 +796,6 @@ public sealed partial class TenantOwnerManagerForm
     private void BuildRetentionPage(int contentWidth)
     {
         var controls = new List<Control>();
-
-        _retentionHeading.Text = "SAVED FOLLOW-UP PLANS";
-        _retentionHeading.Font = SectionFont;
-        _retentionHeading.ForeColor = Palette.TextPrimary.Color;
-        _retentionHeading.BackColor = Color.Transparent;
-        _retentionHeading.AutoSize = false;
-        _retentionHeading.TextAlign = ContentAlignment.MiddleLeft;
-        _retentionHeading.Location = new Point(ContentLeft, HeaderHeight);
-        _retentionHeading.Size = new Size(contentWidth, 24);
-        _retentionHeading.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        controls.Add(_retentionHeading);
-
-        _retentionCaption.Text =
-            "Retention actions are manually recorded follow-up plans built from a CRM insight. " +
-            "Creating a plan does not message customers or grant rewards.";
-        _retentionCaption.Font = SubtitleFont;
-        _retentionCaption.ForeColor = Palette.TextSecondary.Color;
-        _retentionCaption.BackColor = Color.Transparent;
-        _retentionCaption.AutoSize = false;
-        _retentionCaption.TextAlign = ContentAlignment.TopLeft;
-        _retentionCaption.Location = new Point(ContentLeft, HeaderHeight + 26);
-        _retentionCaption.Size = new Size(contentWidth, 36);
-        _retentionCaption.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        controls.Add(_retentionCaption);
 
         StyleGrid(_retentionGrid);
         AddGridColumn(_retentionGrid, nameof(RetentionGridRow.Name), "Action", DataGridViewAutoSizeColumnMode.Fill, 190, 140, wrap: true);
@@ -798,8 +809,8 @@ public sealed partial class TenantOwnerManagerForm
         _retentionGrid.SelectionChanged += (_, _) => UpdateRetentionButtons();
         _retentionGrid.CellDoubleClick += async (_, _) => await EditSelectedRetentionAsync();
 
-        _retentionGridCard.Location = new Point(ContentLeft, HeaderHeight + 70);
-        _retentionGridCard.Size = new Size(contentWidth, FormHeight - HeaderHeight - 70 - 128);
+        _retentionGridCard.Location = new Point(ContentLeft, HeaderHeight + 8);
+        _retentionGridCard.Size = new Size(contentWidth, FormHeight - HeaderHeight - 8 - 128);
         _retentionGridCard.BackColor = Palette.BackgroundSecondary.Color;
         _retentionGridCard.Anchor =
             AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
@@ -875,6 +886,8 @@ public sealed partial class TenantOwnerManagerForm
     private const int InsightsFiltersHeight = 68;
     private const int InsightsFiltersNarrowHeight =
         InsightsLabelRowHeight * 2 + InsightsFieldRowHeight * 2 + 12;
+    private const int InsightsFiltersNarrowNoBranchHeight =
+        InsightsLabelRowHeight + InsightsFieldRowHeight * 2 + 12;
 
     /// <summary>
     /// Lays out the reporting controls and a responsive 2-by-3 desktop chart grid, collapsing to
@@ -902,16 +915,13 @@ public sealed partial class TenantOwnerManagerForm
         _chartsCanvas.SuspendLayout();
         try
         {
-            // Leave a tiny safety inset so DPI rounding never creates a horizontal scrollbar.
-            var chartWidth = Math.Max(1, width - S(4));
+            // Like Overview, reserve room for the native vertical scrollbar before laying out
+            // chart cards. Keep an additional right inset so the last chart does not sit against
+            // the scroll track, while the native scrollbar stays at the far edge of the page.
+            var scrollBarWidth = Math.Max(SystemInformation.VerticalScrollBarWidth, S(18));
+            var chartWidth = Math.Max(1, _insightsScroll.Width - scrollBarWidth - S(12));
             _chartsCanvas.Width = chartWidth;
             var viewportHeight = Math.Max(S(120), _insightsScroll.ClientSize.Height - S(2));
-            var gutterWidth = Math.Max(SystemInformation.VerticalScrollBarWidth, S(18));
-            _chartsScrollGutter.SetBounds(
-                _insightsScroll.Right - gutterWidth,
-                _insightsScroll.Top,
-                gutterWidth,
-                _insightsScroll.Height);
 
             // ---- Insights view ----
             var y = S(HeaderHeight);
@@ -919,24 +929,29 @@ public sealed partial class TenantOwnerManagerForm
             LayoutInsightsFilters(narrowFilters);
             _insightsFilters.SetBounds(
                 S(ContentLeft), y, width,
-                S(narrowFilters ? InsightsFiltersNarrowHeight : InsightsFiltersHeight));
+                S(narrowFilters
+                    ? _canManageBranches
+                        ? InsightsFiltersNarrowHeight
+                        : InsightsFiltersNarrowNoBranchHeight
+                    : InsightsFiltersHeight));
 
             // Match the Business Performance page's 14px gap below its reporting controls.
             y += _insightsFilters.Height + S(14);
 
+            var visibleTiles = _insightTileOrder.Where(entry => entry.Tile.Visible).ToList();
             var columns = width >= S(760) ? 4 : width >= S(420) ? 2 : 1;
             var tileWidth = (width - gap * (columns - 1)) / columns;
             var tileHeight = S(124);
-            for (var i = 0; i < _insightTileOrder.Count; i++)
+            for (var i = 0; i < visibleTiles.Count; i++)
             {
-                _insightTileOrder[i].Tile.SetBounds(
+                visibleTiles[i].Tile.SetBounds(
                     S(ContentLeft) + i % columns * (tileWidth + gap),
                     y + i / columns * (tileHeight + gap),
                     tileWidth,
                     tileHeight);
             }
 
-            var tileRows = (_insightTileOrder.Count + columns - 1) / columns;
+            var tileRows = (visibleTiles.Count + columns - 1) / columns;
             y += tileRows * tileHeight + (tileRows - 1) * gap + S(18);
             _insightsStatus.SetBounds(S(ContentLeft), y, width, S(30));
             y += S(44);
@@ -952,11 +967,10 @@ public sealed partial class TenantOwnerManagerForm
             _chartsCanvas.Height = Math.Max(y, viewportHeight);
             if (_insightsScroll.AutoScroll)
             {
-                _insightsScroll.AutoScrollMinSize = new Size(0, _chartsCanvas.Height);
+                _insightsScroll.AutoScrollMinSize = new Size(chartWidth, _chartsCanvas.Height);
                 _insightsScroll.HorizontalScroll.Enabled = false;
                 _insightsScroll.HorizontalScroll.Visible = false;
             }
-            UpdateChartsScrollGutter();
         }
         finally
         {
@@ -975,35 +989,75 @@ public sealed partial class TenantOwnerManagerForm
         var gap = S(14);
         var cardHeight = S(330);
         var cardWidth = Math.Max(1, (width - gap * (columns - 1)) / columns);
-        for (var index = 0; index < _insightCharts.Count; index++)
+        var visibleCharts = _insightCharts.Where(chart => chart.Visible).ToList();
+        for (var index = 0; index < visibleCharts.Count; index++)
         {
             var row = index / columns;
             var column = index % columns;
-            _insightCharts[index].SetBounds(
+            visibleCharts[index].SetBounds(
                 column * (cardWidth + gap),
                 top + row * (cardHeight + gap),
                 column == columns - 1 ? width - column * (cardWidth + gap) : cardWidth,
                 cardHeight);
         }
 
-        var rows = (_insightCharts.Count + columns - 1) / columns;
+        var rows = (visibleCharts.Count + columns - 1) / columns;
         return top + rows * cardHeight + Math.Max(0, rows - 1) * gap;
     }
 
-    private void UpdateChartsScrollGutter()
+    private void ApplyInsightsSearch()
     {
-        if (_chartsScrollGutter.IsDisposed)
-            return;
+        var query = _workspaceSearches.GetValueOrDefault(WorkspaceView.Insights, string.Empty).Trim();
+        for (var index = 0; index < _insightTileOrder.Count; index++)
+        {
+            var entry = _insightTileOrder[index];
+            entry.Tile.Visible = _currentView == WorkspaceView.Insights &&
+                _insightsMode == InsightsMode.Insights &&
+                MatchesInsightKpi(query, entry.Key, entry.Tile);
+        }
 
-        _chartsScrollGutter.UpdateScrollMetrics(
-            _insightsScroll.ClientSize.Height,
-            _chartsCanvas.Height,
-            Math.Abs(_insightsScroll.AutoScrollPosition.Y));
+        for (var index = 0; index < _insightCharts.Count; index++)
+            _insightCharts[index].Visible = MatchesInsightChart(query, _insightCharts[index], index);
+
+        ArrangeInsightsPage();
+        RefreshInsightsStatus();
+    }
+
+    private static string InsightKpiLabel(string key) => key switch
+    {
+        CrmInsightKeys.NewCustomers => "New customers",
+        CrmInsightKeys.ActiveCustomers => "Active customers",
+        CrmInsightKeys.Sales => "Net customer sales",
+        CrmInsightKeys.AverageSpend => "Average spend",
+        CrmInsightKeys.RepeatCustomers => "Repeat customers",
+        CrmInsightKeys.PointsEarned => "Points earned",
+        CrmInsightKeys.PointsRedeemed => "Points redeemed",
+        CrmInsightKeys.OpenInteractions => "Open interactions",
+        _ => key
+    };
+
+    private static bool MatchesInsightKpi(string query, string key, StatTile tile) =>
+        string.IsNullOrEmpty(query) || MatchesSearch(
+            query, key, InsightKpiLabel(key), tile.AccessibleDescription);
+
+    private static bool MatchesInsightChart(string query, BiChartControl chart, int index)
+    {
+        if (string.IsNullOrEmpty(query))
+            return true;
+
+        var value = chart.Chart;
+        var key = value?.Key ?? (index < InsightChartOrder.Length ? InsightChartOrder[index] : string.Empty);
+        return MatchesSearch(query,
+            key,
+            value?.Title ?? InsightMetricTitle(key),
+            value?.Subtitle,
+            value?.PrimaryLabel,
+            value?.SecondaryLabel);
     }
 
     /// <summary>
-    /// The filter row: one line with the action on the right at the desktop size, and two
-    /// balanced columns of label/field pairs when the window is too narrow for four cells.
+    /// The filter row uses the same equal-width columns and gutters as the KPI cards on desktop.
+    /// Narrow layouts keep fields balanced and let Tenant B's action span the available row.
     /// </summary>
     private void LayoutInsightsFilters(bool narrow)
     {
@@ -1021,39 +1075,68 @@ public sealed partial class TenantOwnerManagerForm
             var scale = DeviceDpi / 96f;
             int S(int value) => (int)Math.Round(value * scale);
 
-            var columns = narrow ? 2 : 4;
-            _insightsFilters.ColumnCount = columns;
-            _insightsFilters.RowCount = narrow ? 5 : 2;
-            for (var i = 0; i < columns; i++)
-                _insightsFilters.ColumnStyles.Add(
-                    new ColumnStyle(SizeType.Percent,
-                        narrow ? 50f : i == 3 ? 22f : 26f));
+            const int desktopGap = 10;
+            const int narrowGap = 8;
+
+            if (narrow)
+            {
+                ConfigureEqualColumnsWithGaps(_insightsFilters, 2, S(narrowGap));
+                _insightsFilters.RowCount = _canManageBranches ? 5 : 4;
+            }
+            else
+            {
+                ConfigureEqualColumnsWithGaps(
+                    _insightsFilters,
+                    _canManageBranches ? 4 : 3,
+                    S(desktopGap));
+                _insightsFilters.RowCount = 2;
+            }
+
             _insightsFilters.RowStyles.Add(new RowStyle(SizeType.Absolute, S(InsightsLabelRowHeight)));
             _insightsFilters.RowStyles.Add(new RowStyle(SizeType.Absolute, S(InsightsFieldRowHeight)));
             if (narrow)
             {
                 _insightsFilters.RowStyles.Add(new RowStyle(SizeType.Absolute, S(12)));
-                _insightsFilters.RowStyles.Add(new RowStyle(SizeType.Absolute, S(InsightsLabelRowHeight)));
+                if (_canManageBranches)
+                    _insightsFilters.RowStyles.Add(new RowStyle(SizeType.Absolute, S(InsightsLabelRowHeight)));
                 _insightsFilters.RowStyles.Add(new RowStyle(SizeType.Absolute, S(InsightsFieldRowHeight)));
             }
 
             if (narrow)
             {
-                AddFilterCell(_insightsFilters, 0, "From date", _insightsFrom, 8, 0, 1);
-                AddFilterCell(_insightsFilters, 1, "To date", _insightsTo, 0, 0, 1);
-                AddFilterCell(_insightsFilters, 0, "Branch", _insightsBranch, 8, 3, 4);
+                AddFilterCell(_insightsFilters, 0, "From date", _insightsFrom, 0, 0, 1);
+                AddFilterCell(_insightsFilters, 2, "To date", _insightsTo, 0, 0, 1);
                 _loadInsights.Dock = DockStyle.Fill;
                 _loadInsights.Margin = Padding.Empty;
-                _insightsFilters.Controls.Add(_loadInsights, 1, 4);
+                if (_canManageBranches)
+                {
+                    AddFilterCell(_insightsFilters, 0, "Branch", _insightsBranch, 0, 3, 4);
+                    _insightsFilters.Controls.Add(_loadInsights, 2, 4);
+                    _insightsFilters.SetColumnSpan(_loadInsights, 1);
+                }
+                else
+                {
+                    _insightsFilters.Controls.Add(_loadInsights, 0, 3);
+                    _insightsFilters.SetColumnSpan(_loadInsights, 3);
+                }
             }
             else
             {
-                AddFilterCell(_insightsFilters, 0, "From date", _insightsFrom, 14, 0, 1);
-                AddFilterCell(_insightsFilters, 1, "To date", _insightsTo, 14, 0, 1);
-                AddFilterCell(_insightsFilters, 2, "Branch", _insightsBranch, 14, 0, 1);
+                AddFilterCell(_insightsFilters, 0, "From date", _insightsFrom, 0, 0, 1);
+                AddFilterCell(_insightsFilters, 2, "To date", _insightsTo, 0, 0, 1);
                 _loadInsights.Dock = DockStyle.Fill;
                 _loadInsights.Margin = Padding.Empty;
-                _insightsFilters.Controls.Add(_loadInsights, 3, 1);
+                if (_canManageBranches)
+                {
+                    AddFilterCell(_insightsFilters, 4, "Branch", _insightsBranch, 0, 0, 1);
+                    _insightsFilters.Controls.Add(_loadInsights, 6, 1);
+                    _insightsFilters.SetColumnSpan(_loadInsights, 1);
+                }
+                else
+                {
+                    _insightsFilters.Controls.Add(_loadInsights, 4, 1);
+                    _insightsFilters.SetColumnSpan(_loadInsights, 1);
+                }
             }
         }
         finally
@@ -1119,6 +1202,7 @@ public sealed partial class TenantOwnerManagerForm
             tile.Selected = false;
 
         _overviewDetailHeading.Text = "DETAILS";
+        _overviewDetailRows = [];
         _overviewGrid.DataSource = null;
         _overviewGrid.Columns.Clear();
         _overviewEmpty.Text = "Select a metric to view details.";
@@ -1151,27 +1235,49 @@ public sealed partial class TenantOwnerManagerForm
                 return;
 
             ApplyOverviewKpis(overview);
-            var rows = overview.Details.ToList();
-            _overviewGrid.DataSource = new BindingList<CompanyOverviewRowDto>(rows);
-            _overviewGrid.ClearSelection();
-            _overviewEmpty.Text = rows.Count == 0
-                ? $"No {OverviewMetricLabel(metric).ToLowerInvariant()} records in the last 30 days."
-                : string.Empty;
-            _overviewEmpty.Visible = rows.Count == 0;
-            _overviewStatus.ForeColor = Palette.TextSecondary.Color;
-            _overviewStatus.Text =
-                $"{OverviewMetricLabel(metric)} · {rows.Count:N0} row(s) · company-wide · last 30 days.";
+            _overviewDetailRows = overview.Details.ToList();
+            BindOverviewDetails();
         }
         catch (HttpRequestException exception)
         {
             if (version != _overviewRequestVersion || _selectedOverviewMetric != metric)
                 return;
 
+            _overviewDetailRows = [];
             _overviewGrid.DataSource = null;
             _overviewEmpty.Text = "Details could not be loaded.";
             _overviewEmpty.Visible = true;
             _overviewStatus.Text = exception.Message;
         }
+    }
+
+    private void BindOverviewDetails()
+    {
+        if (_selectedOverviewMetric is not { } metric)
+            return;
+
+        var query = _workspaceSearches.GetValueOrDefault(WorkspaceView.Overview, string.Empty).Trim();
+        var rows = string.IsNullOrEmpty(query)
+            ? _overviewDetailRows
+            : _overviewDetailRows.Where(row => MatchesSearch(query,
+                row.Branch, row.Reference, row.SaleNumber, row.OrderNumber, row.Supplier,
+                row.Action, row.Requester, row.Reason, row.Status, row.OccurredAtUtc,
+                row.Gross, row.Discount, row.Refund, row.Net, row.Amount, row.Quantity)).ToList();
+
+        _overviewGrid.DataSource = null;
+        _overviewGrid.DataSource = new BindingList<CompanyOverviewRowDto>(rows);
+        SizeColumnsToContent(_overviewGrid);
+        _overviewGrid.ClearSelection();
+        _overviewEmpty.Text = rows.Count == 0
+            ? _overviewDetailRows.Count == 0
+                ? $"No {OverviewMetricLabel(metric).ToLowerInvariant()} records in the last 30 days."
+                : $"No {OverviewMetricLabel(metric).ToLowerInvariant()} records match your search."
+            : string.Empty;
+        _overviewEmpty.Visible = rows.Count == 0;
+        _overviewStatus.ForeColor = Palette.TextSecondary.Color;
+        _overviewStatus.Text = string.IsNullOrEmpty(query)
+            ? $"{OverviewMetricLabel(metric)} · {rows.Count:N0} row(s) · company-wide · last 30 days."
+            : $"Showing {rows.Count:N0} of {_overviewDetailRows.Count:N0} row(s) matching \"{query}\".";
     }
 
     private static string OverviewMetricLabel(CompanyOverviewMetric metric) => metric switch
@@ -1211,6 +1317,10 @@ public sealed partial class TenantOwnerManagerForm
                 AddGridColumn(grid, nameof(CompanyOverviewRowDto.Discount), "Discount", fill, 90, 80, format: "N2", alignRight: true);
                 AddGridColumn(grid, nameof(CompanyOverviewRowDto.Refund), "Refund", fill, 90, 80, format: "N2", alignRight: true);
                 AddGridColumn(grid, nameof(CompanyOverviewRowDto.Net), "Net", fill, 90, 80, format: "N2", alignRight: true);
+                TenantCurrencyFormatter.ConfigureCurrencyColumn(grid, nameof(CompanyOverviewRowDto.Gross));
+                TenantCurrencyFormatter.ConfigureCurrencyColumn(grid, nameof(CompanyOverviewRowDto.Discount));
+                TenantCurrencyFormatter.ConfigureCurrencyColumn(grid, nameof(CompanyOverviewRowDto.Refund));
+                TenantCurrencyFormatter.ConfigureCurrencyColumn(grid, nameof(CompanyOverviewRowDto.Net));
                 break;
 
             case CompanyOverviewMetric.CompletedSales:
@@ -1219,6 +1329,7 @@ public sealed partial class TenantOwnerManagerForm
                 AddGridColumn(grid, nameof(CompanyOverviewRowDto.OccurredAtUtc), "Completed", fill, 115, 100, format: "d MMM yyyy HH:mm");
                 AddGridColumn(grid, nameof(CompanyOverviewRowDto.Status), "Status", fill, 100, 90);
                 AddGridColumn(grid, nameof(CompanyOverviewRowDto.Amount), "Total", fill, 110, 90, format: "N2", alignRight: true);
+                TenantCurrencyFormatter.ConfigureCurrencyColumn(grid, nameof(CompanyOverviewRowDto.Amount));
                 break;
 
             case CompanyOverviewMetric.OrderApprovals:
@@ -1238,6 +1349,7 @@ public sealed partial class TenantOwnerManagerForm
                 AddGridColumn(grid, nameof(CompanyOverviewRowDto.Action), "Action", fill, 85, 80);
                 AddGridColumn(grid, nameof(CompanyOverviewRowDto.Requester), "Requested by", fill, 130, 105, wrap: true);
                 AddGridColumn(grid, nameof(CompanyOverviewRowDto.Amount), "Requested amount", fill, 115, 105, format: "N2", alignRight: true);
+                TenantCurrencyFormatter.ConfigureCurrencyColumn(grid, nameof(CompanyOverviewRowDto.Amount));
                 AddGridColumn(grid, nameof(CompanyOverviewRowDto.Quantity), "Qty", fill, 65, 60, format: "N0", alignRight: true);
                 AddGridColumn(grid, nameof(CompanyOverviewRowDto.Reason), "Reason", fill, 190, 140, wrap: true);
                 AddGridColumn(grid, nameof(CompanyOverviewRowDto.OccurredAtUtc), "Requested", fill, 115, 100, format: "d MMM yyyy HH:mm");
@@ -1310,14 +1422,7 @@ public sealed partial class TenantOwnerManagerForm
                 }
             }
 
-            _approvalsGrid.DataSource = null;
-            _approvalsGrid.DataSource = _approvalRows;
-            SizeColumnsToContent(_approvalsGrid);
-            UpdateApprovalButtons();
-            _approvalsStatus.Text = _approvalRows.Count == 0
-                ? "No requests match this filter."
-                : $"{_approvalRows.Count} request(s) · {(_approvalStatus.SelectedItem ?? "Pending")} · " +
-                  "select a row and choose Review & decide.";
+            BindApprovalRows();
         }
         catch (HttpRequestException exception)
         {
@@ -1329,6 +1434,26 @@ public sealed partial class TenantOwnerManagerForm
         {
             _approvalsRefresh.Enabled = true;
         }
+    }
+
+    private void BindApprovalRows()
+    {
+        var query = _workspaceSearches.GetValueOrDefault(WorkspaceView.Approvals, string.Empty).Trim();
+        var rows = string.IsNullOrEmpty(query)
+            ? _approvalRows
+            : _approvalRows.Where(row => MatchesSearch(query,
+                row.Reference, row.Branch, row.Type, row.Detail, row.RequestedBy,
+                row.SubmittedAtUtc, row.Amount, row.Status)).ToList();
+        _approvalsGrid.DataSource = null;
+        _approvalsGrid.DataSource = rows;
+        SizeColumnsToContent(_approvalsGrid);
+        UpdateApprovalButtons();
+        _approvalsStatus.Text = _approvalRows.Count == 0
+            ? "No requests match this filter."
+            : string.IsNullOrEmpty(query)
+                ? $"{_approvalRows.Count} request(s) · {(_approvalStatus.SelectedItem ?? "Pending")} · " +
+                  "select a row and choose Review & decide."
+                : $"Showing {rows.Count:N0} of {_approvalRows.Count:N0} request(s) matching \"{query}\".";
     }
 
     private void UpdateApprovalButtons()
@@ -1424,27 +1549,9 @@ public sealed partial class TenantOwnerManagerForm
             _promotions = await _ownerApi.GetPromotionsAsync(includeInactive: true);
             // The rebind auto-selects the first row; keep the person's actual place instead.
             var keepSelection = selectId ?? _selectedPromotionId;
-            _promotionsGrid.DataSource = _promotions
-                .Select(promotion => new PromotionGridRow(
-                    promotion.Id,
-                    promotion.Name,
-                    promotion.Scope == "Branch" ? "Branch" : "Company",
-                    promotion.BranchName ?? "—",
-                    promotion.ProductLabel ?? "Whole catalog",
-                    promotion.DiscountType == "Percent"
-                        ? $"{promotion.DiscountValue:0.##}%"
-                        : TenantCurrencyFormatter.Format(promotion.DiscountValue),
-                    promotion.Eligibility == "LoyaltyMembers" ? "Loyalty members" : "All customers",
-                    $"{promotion.EffectiveFromUtc:dd MMM yyyy} – {promotion.EffectiveToUtc:dd MMM yyyy}",
-                    promotion.Status))
-                .ToList();
-            SizeColumnsToContent(_promotionsGrid);
+            BindPromotionRows();
             SelectPromotionRow(keepSelection);
             UpdatePromotionButtons();
-            _promotionsStatus.Text = _promotions.Count == 0
-                ? "No promotions yet. Choose New promotion to create the first one."
-                : $"{_promotions.Count} promotion(s). Select a row to edit or deactivate it; " +
-                  "double-click a row to edit.";
         }
         catch (HttpRequestException exception)
         {
@@ -1456,6 +1563,39 @@ public sealed partial class TenantOwnerManagerForm
         {
             _promotionsRefresh.Enabled = true;
         }
+    }
+
+    private void BindPromotionRows()
+    {
+        var query = _workspaceSearches.GetValueOrDefault(WorkspaceView.Promotions, string.Empty).Trim();
+        var rows = _promotions.Select(promotion => new PromotionGridRow(
+                promotion.Id,
+                promotion.Name,
+                promotion.Scope == "Branch" ? "Branch" : "Company",
+                promotion.BranchName ?? "—",
+                promotion.ProductLabel ?? "Whole catalog",
+                promotion.DiscountType == "Percent"
+                    ? $"{promotion.DiscountValue:0.##}%"
+                    : TenantCurrencyFormatter.Format(promotion.DiscountValue),
+                promotion.Eligibility == "LoyaltyMembers" ? "Loyalty members" : "All customers",
+                $"{promotion.EffectiveFromUtc:dd MMM yyyy} – {promotion.EffectiveToUtc:dd MMM yyyy}",
+                promotion.Status))
+            .ToList();
+        var visibleRows = string.IsNullOrEmpty(query)
+            ? rows
+            : rows.Where(row => MatchesSearch(query,
+                row.Name, row.ScopeLabel, row.BranchLabel, row.ProductLabel,
+                row.DiscountLabel, row.EligibilityLabel, row.Period, row.Status)).ToList();
+
+        _promotionsGrid.DataSource = null;
+        _promotionsGrid.DataSource = visibleRows;
+        SizeColumnsToContent(_promotionsGrid);
+        UpdatePromotionButtons();
+        _promotionsStatus.Text = _promotions.Count == 0
+            ? "No promotions yet. Choose New promotion to create the first one."
+            : string.IsNullOrEmpty(query)
+                ? $"{_promotions.Count} promotion(s). Double-click a row to edit it."
+                : $"Showing {visibleRows.Count:N0} of {_promotions.Count:N0} promotion(s) matching \"{query}\".";
     }
 
     /// <summary>Puts the selection back on the same promotion after the list reloads.</summary>
@@ -1521,6 +1661,7 @@ public sealed partial class TenantOwnerManagerForm
 
         using var dialog = new PromotionDialog(
             existing,
+            _canManageBranches,
             _ownerBranches,
             _promotionProducts,
             request => SavePromotionAsync(existing?.Id, request));
@@ -1592,7 +1733,9 @@ public sealed partial class TenantOwnerManagerForm
         _companyPerformanceStatus.Text = "Loading company report...";
         try
         {
-            var branchId = (_companyBranch.SelectedItem as OwnerBranchOption)?.Id;
+            var branchId = _canManageBranches
+                ? (_companyBranch.SelectedItem as OwnerBranchOption)?.Id
+                : null;
             var report = await _ownerApi.GetPerformanceAsync(
                 new DateTimeOffset(from), new DateTimeOffset(toExclusive), branchId);
             _companyReport = report;
@@ -1609,12 +1752,11 @@ public sealed partial class TenantOwnerManagerForm
             // table never jumps to a different definition after a reload.
             SelectCompanyMetric(_selectedCompanyMetric ?? CompanyPerformanceMetric.GrossSales);
 
-            _companyPerformanceStatus.Text =
-                $"{report.Branches.Count} branch(es) · {report.SaleCount} valid sale(s) · " +
-                $"gross {TenantCurrencyFormatter.Format(report.GrossSales)}, " +
-                $"discounts {TenantCurrencyFormatter.Format(report.Discounts)}, " +
-                $"refunds {TenantCurrencyFormatter.Format(report.RefundAmount)}, " +
-                $"net {TenantCurrencyFormatter.Format(report.NetSales)} · voided sales excluded.";
+            _companyPerformanceStatus.Text = _canManageBranches
+                ? $"{report.Branches.Count} branch(es) · {report.SaleCount} valid sale(s) · " +
+                  $"net {TenantCurrencyFormatter.Format(report.NetSales)} · voided sales excluded."
+                : $"{report.SaleCount} valid sale(s) · " +
+                  $"net {TenantCurrencyFormatter.Format(report.NetSales)} · voided sales excluded.";
         }
         catch (HttpRequestException exception)
         {
@@ -1673,6 +1815,16 @@ public sealed partial class TenantOwnerManagerForm
         int? Quantity,
         string Detail);
 
+    private sealed record CompanyMetricDetailRow(
+        DateTime? Date,
+        string Reference,
+        string Label,
+        string Status,
+        string Amount,
+        string SecondaryAmount,
+        string Quantity,
+        string Detail);
+
     /// <summary>Drops a loaded report (and its selection) so nothing stale stays on screen.</summary>
     private void ClearCompanyReport(string message)
     {
@@ -1701,7 +1853,7 @@ public sealed partial class TenantOwnerManagerForm
         BindCompanyBranches();
     }
 
-    /// <summary>Highlights one KPI card and rebinds the branch table to that metric.</summary>
+    /// <summary>Highlights one KPI card and rebinds the metric table.</summary>
     private void SelectCompanyMetric(CompanyPerformanceMetric metric)
     {
         _companyMetricSyncing = true;
@@ -1720,8 +1872,8 @@ public sealed partial class TenantOwnerManagerForm
     }
 
     /// <summary>
-    /// One comparison table for the selected KPI. Before a report is loaded, or without a KPI,
-    /// the table is emptied and an instruction shows instead of stale rows.
+    /// Tenant C gets a branch comparison; Tenant B gets the detail rows behind the selected KPI.
+    /// Before a report is loaded, or without a KPI, the table is emptied to avoid stale rows.
     /// </summary>
     private void BindCompanyBranches()
     {
@@ -1730,10 +1882,11 @@ public sealed partial class TenantOwnerManagerForm
 
         if (_companyReport is not { } report)
         {
-            _companyComparisonHeading.Text = "BRANCH COMPARISON";
-            _companyComparisonEmpty.Text =
-                "Load a report, then choose a KPI card to compare branches. " +
-                "Select a branch row to view its source records.";
+            _companyComparisonHeading.Text = _canManageBranches ? "BRANCH COMPARISON" : "METRIC DETAILS";
+            _companyComparisonEmpty.Text = _canManageBranches
+                ? "Load a report, then choose a KPI card to compare branches. " +
+                  "Select a branch row to view its source records."
+                : "Load a report, then choose a KPI card to view its details.";
             _companyComparisonEmpty.Visible = true;
             _companyBranchGrid.Visible = false;
             UpdateCompanyRecordAction();
@@ -1742,28 +1895,135 @@ public sealed partial class TenantOwnerManagerForm
 
         if (_selectedCompanyMetric is not { } metric)
         {
-            _companyComparisonHeading.Text = "BRANCH COMPARISON";
-            _companyComparisonEmpty.Text =
-                "Select a KPI card above to compare branches on that metric.";
+            _companyComparisonHeading.Text = _canManageBranches ? "BRANCH COMPARISON" : "METRIC DETAILS";
+            _companyComparisonEmpty.Text = _canManageBranches
+                ? "Select a KPI card above to compare branches on that metric."
+                : "Select a KPI card above to view its details.";
             _companyComparisonEmpty.Visible = true;
             _companyBranchGrid.Visible = false;
             UpdateCompanyRecordAction();
             return;
         }
 
+        if (!_canManageBranches)
+        {
+            BindCompanyMetricDetails(report, metric);
+            return;
+        }
+
         ConfigureCompanyColumns(metric);
+        var query = _workspaceSearches.GetValueOrDefault(WorkspaceView.Performance, string.Empty).Trim();
         var rows = report.Branches.Select(ToCompanyBranchRow).ToList();
+        var visibleRows = string.IsNullOrEmpty(query)
+            ? rows
+            : rows.Where(row => MatchesSearch(query,
+                row.Branch, row.BranchCode, row.SaleCount, row.GrossSales, row.Discounts,
+                row.RefundCount, row.RefundAmount, row.NetSales, row.VoidCount,
+                row.VoidValue, row.UnitsSold)).ToList();
 
         _companyComparisonHeading.Text =
             $"BRANCH COMPARISON · {CompanyMetricLabel(metric).ToUpperInvariant()}";
-        _companyBranchGrid.DataSource = new BindingList<CompanyBranchMetricRow>(rows);
+        _companyBranchGrid.DataSource = new BindingList<CompanyBranchMetricRow>(visibleRows);
         SizeColumnsToContent(_companyBranchGrid);
-        _companyComparisonEmpty.Text = rows.Count == 0
-            ? "No branches match this report."
+        _companyComparisonEmpty.Text = visibleRows.Count == 0
+            ? rows.Count == 0
+                ? "No branches match this report."
+                : $"No branches match \"{query}\"."
             : string.Empty;
-        _companyComparisonEmpty.Visible = rows.Count == 0;
-        _companyBranchGrid.Visible = rows.Count > 0;
+        _companyComparisonEmpty.Visible = visibleRows.Count == 0;
+        _companyBranchGrid.Visible = visibleRows.Count > 0;
         UpdateCompanyRecordAction();
+    }
+
+    private void BindCompanyMetricDetails(
+        CompanyPerformanceDto report,
+        CompanyPerformanceMetric metric)
+    {
+        ConfigureCompanyMetricDetailColumns(metric);
+        var query = _workspaceSearches.GetValueOrDefault(WorkspaceView.Performance, string.Empty).Trim();
+        var metricKey = CompanyMetricKey(metric);
+        var rows = report.Details
+            .Where(row => string.Equals(row.Metric, metricKey, StringComparison.Ordinal))
+            .Select(row =>
+            {
+                var detail = row.Detail;
+                if (report.Branches.Count == 1)
+                {
+                    var branchPrefix = $"{report.Branches[0].BranchName} · ";
+                    if (detail.StartsWith(branchPrefix, StringComparison.OrdinalIgnoreCase))
+                        detail = detail[branchPrefix.Length..];
+                }
+
+                return new CompanyMetricDetailRow(
+                    row.OccurredAtUtc,
+                    row.Reference,
+                    row.Label,
+                    row.Status,
+                    row.Amount is decimal amount ? TenantCurrencyFormatter.Format(amount) : string.Empty,
+                    row.SecondaryAmount is decimal secondaryAmount
+                        ? TenantCurrencyFormatter.Format(secondaryAmount)
+                        : string.Empty,
+                    row.Quantity is decimal quantity ? quantity.ToString("N0") : string.Empty,
+                    detail);
+            })
+            .ToList();
+        var visibleRows = string.IsNullOrEmpty(query)
+            ? rows
+            : rows.Where(row => MatchesSearch(query,
+                row.Date, row.Reference, row.Label, row.Status, row.Amount,
+                row.SecondaryAmount, row.Quantity, row.Detail)).ToList();
+
+        _companyComparisonHeading.Text = $"{CompanyMetricLabel(metric).ToUpperInvariant()} · DETAILS";
+        _companyBranchGrid.DataSource = new BindingList<CompanyMetricDetailRow>(visibleRows);
+        SizeColumnsToContent(_companyBranchGrid);
+        _companyComparisonEmpty.Text = visibleRows.Count == 0
+            ? rows.Count == 0
+                ? $"No {CompanyMetricLabel(metric).ToLowerInvariant()} records for this date range."
+                : $"No {CompanyMetricLabel(metric).ToLowerInvariant()} records match \"{query}\"."
+            : string.Empty;
+        _companyComparisonEmpty.Visible = visibleRows.Count == 0;
+        _companyBranchGrid.Visible = visibleRows.Count > 0;
+        UpdateCompanyRecordAction();
+    }
+
+    private void ConfigureCompanyMetricDetailColumns(CompanyPerformanceMetric metric)
+    {
+        const DataGridViewAutoSizeColumnMode fill = DataGridViewAutoSizeColumnMode.Fill;
+        var grid = _companyBranchGrid;
+        grid.DataSource = null;
+        grid.Columns.Clear();
+
+        AddGridColumn(grid, nameof(CompanyMetricDetailRow.Date), "Date", fill, 120, 100, format: "d MMM yyyy");
+        switch (metric)
+        {
+            case CompanyPerformanceMetric.GrossSales:
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Quantity), "Valid sales", fill, 110, 90);
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Amount), "Gross sales", fill, 150, 120);
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Detail), "Details", fill, 300, 180, wrap: true);
+                break;
+
+            case CompanyPerformanceMetric.NetSales:
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Amount), "Net sales", fill, 150, 120);
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.SecondaryAmount), "Gross sales", fill, 150, 120);
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Detail), "Details", fill, 300, 180, wrap: true);
+                break;
+
+            case CompanyPerformanceMetric.Refunds:
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Reference), "Return", fill, 150, 120);
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Status), "Status", fill, 100, 80);
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Amount), "Refund", fill, 140, 110);
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Quantity), "Units", fill, 80, 60);
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Detail), "Reason", fill, 260, 160, wrap: true);
+                break;
+
+            default:
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Reference), "Sale", fill, 150, 120);
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Status), "Status", fill, 100, 80);
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Amount), "Voided value", fill, 150, 120);
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.SecondaryAmount), "Original value", fill, 150, 120);
+                AddGridColumn(grid, nameof(CompanyMetricDetailRow.Detail), "Reason", fill, 260, 160, wrap: true);
+                break;
+        }
     }
 
     /// <summary>The one table that changes with the selected card, so each KPI owns its columns.</summary>
@@ -1849,7 +2109,7 @@ public sealed partial class TenantOwnerManagerForm
     /// <summary>The records action stays available when the report is down to a single branch.</summary>
     private void UpdateCompanyRecordAction()
     {
-        var available = _companyReport is { } report &&
+        var available = _canManageBranches && _companyReport is { } report &&
             (SelectedCompanyBranch() is not null || report.Branches.Count == 1);
         _companyViewRecords.Enabled = available;
     }
@@ -1860,7 +2120,7 @@ public sealed partial class TenantOwnerManagerForm
     /// </summary>
     private void OpenCompanyRecords()
     {
-        if (_companyReport is not { } report)
+        if (!_canManageBranches || _companyReport is not { } report)
             return;
 
         var branch = SelectedCompanyBranch() ??
@@ -1933,22 +2193,21 @@ public sealed partial class TenantOwnerManagerForm
         // scrolling canvas; the Insights controls stay in the page's normal layout flow.
         _insightsScroll.Visible = !showInsights;
         _chartsCanvas.Visible = !showInsights;
-        _chartsScrollGutter.Visible = !showInsights;
         _insightsScroll.AutoScroll = !showInsights;
         if (!showInsights)
         {
             _insightsScroll.AutoScrollPosition = Point.Empty;
-            _insightsScroll.AutoScrollMinSize = new Size(0, _chartsCanvas.Height);
-            // The graph page is designed as a vertical report. Keep the native bottom bar
-            // hidden even when the vertical scrollbar reduces the viewport by a few pixels.
+            _insightsScroll.AutoScrollMinSize = new Size(_chartsCanvas.Width, _chartsCanvas.Height);
             _insightsScroll.HorizontalScroll.Enabled = false;
             _insightsScroll.HorizontalScroll.Visible = false;
         }
+        else
+        {
+            _insightsScroll.AutoScrollPosition = Point.Empty;
+            _insightsScroll.AutoScrollMinSize = Size.Empty;
+        }
 
-        ArrangeInsightsPage();
-        if (!showInsights)
-            _chartsScrollGutter.BringToFront();
-        RefreshInsightsStatus();
+        ApplyInsightsSearch();
     }
 
     private async Task LoadInsightsAsync()
@@ -1970,7 +2229,7 @@ public sealed partial class TenantOwnerManagerForm
         _loadInsights.Enabled = false;
         try
         {
-            var branchId = (_insightsBranch.SelectedItem as OwnerBranchOption)?.Id;
+            var branchId = SelectedInsightsBranchId();
             _insights = await _ownerApi.GetCrmInsightsAsync(
                 new DateTimeOffset(from), new DateTimeOffset(toExclusive), branchId);
             _insightsLoadState = InsightsLoadState.Loaded;
@@ -1990,7 +2249,7 @@ public sealed partial class TenantOwnerManagerForm
                 _insightCharts[i].Chart = _insights.Charts.FirstOrDefault(chart => chart.Key == key);
             }
 
-            RefreshInsightsStatus();
+            ApplyInsightsSearch();
         }
         catch (HttpRequestException exception)
         {
@@ -2010,8 +2269,8 @@ public sealed partial class TenantOwnerManagerForm
         _insightsStatus.Text = message;
         _chartsStatus.Text = message;
         _chartsScope.Text = _insights is null
-            ? "Load insights, then click any chart to inspect its records."
-            : $"Loaded scope: {InsightFiltersSummary()} · click a chart to inspect its records.";
+            ? "Load insights, then click any chart to see its records."
+            : $"{InsightFiltersSummary()} · click a chart to see its records.";
     }
 
     private static string FormatInsightKpi(CrmKpiDto kpi)
@@ -2030,6 +2289,7 @@ public sealed partial class TenantOwnerManagerForm
 
     private void RefreshInsightsStatus()
     {
+        var query = _workspaceSearches.GetValueOrDefault(WorkspaceView.Insights, string.Empty).Trim();
         var message = _insightsLoadState switch
         {
             InsightsLoadState.Loading => "Loading insights...",
@@ -2044,6 +2304,18 @@ public sealed partial class TenantOwnerManagerForm
         if (_insightsLoadState == InsightsLoadState.Loaded && InsightsFiltersChanged())
             message += " Filters changed · load insights to apply them.";
 
+        if (!string.IsNullOrEmpty(query) && _insightsLoadState != InsightsLoadState.Loading)
+        {
+            var visibleKpis = _insightTileOrder.Count(entry => MatchesInsightKpi(query, entry.Key, entry.Tile));
+            var visibleCharts = Enumerable.Range(0, _insightCharts.Count)
+                .Count(index => MatchesInsightChart(query, _insightCharts[index], index));
+            message = visibleKpis + visibleCharts == 0 && _insightsLoadState == InsightsLoadState.Loaded
+                ? $"No insights or charts match \"{query}\"."
+                : visibleKpis + visibleCharts == 0
+                    ? $"Search \"{query}\" will filter insights after they load. " + message
+                    : $"Search: {visibleKpis} KPI card(s) and {visibleCharts} chart(s) match \"{query}\". " + message;
+        }
+
         SetInsightsStatus(message);
     }
 
@@ -2056,11 +2328,15 @@ public sealed partial class TenantOwnerManagerForm
             .ToUniversalTime();
         var to = DateTime.SpecifyKind(_insightsTo.Value.Date.AddDays(1), DateTimeKind.Local)
             .ToUniversalTime();
-        var branchId = (_insightsBranch.SelectedItem as OwnerBranchOption)?.Id;
+        var branchId = SelectedInsightsBranchId();
         return ToUtc(_insights.FromUtc) != from ||
             ToUtc(_insights.ToUtcExclusive) != to ||
             _insights.BranchId != branchId;
     }
+
+    private Guid? SelectedInsightsBranchId() => _canManageBranches
+        ? (_insightsBranch.SelectedItem as OwnerBranchOption)?.Id
+        : null;
 
     private static DateTime ToUtc(DateTime value) => value.Kind == DateTimeKind.Local
         ? value.ToUniversalTime()
@@ -2083,17 +2359,23 @@ public sealed partial class TenantOwnerManagerForm
     {
         if (_insights is null)
         {
+            var dateRange =
+                $"selected {_insightsFrom.Value:d MMM yyyy} to {_insightsTo.Value:d MMM yyyy}";
+            if (!_canManageBranches)
+                return dateRange;
+
             var selectedBranch = (_insightsBranch.SelectedItem as OwnerBranchOption)?.Name
                 ?? "All branches";
-            return $"selected {_insightsFrom.Value:d MMM yyyy} to " +
-                $"{_insightsTo.Value:d MMM yyyy} · {selectedBranch}";
+            return $"{dateRange} · {selectedBranch}";
         }
 
         // A modal always describes the report that is actually loaded, even if the user has
         // since changed the selector on the page.
-        return $"{_insights.FromUtc:d MMM yyyy} to " +
-            $"{_insights.ToUtcExclusive.AddDays(-1):d MMM yyyy} · " +
-            LoadedBranchName(_insights.BranchId);
+        var loadedDateRange = $"{_insights.FromUtc:d MMM yyyy} to " +
+            $"{_insights.ToUtcExclusive.AddDays(-1):d MMM yyyy}";
+        return _canManageBranches
+            ? $"{loadedDateRange} · {LoadedBranchName(_insights.BranchId)}"
+            : loadedDateRange;
     }
 
     private string LoadedBranchName(Guid? branchId) => branchId is null
@@ -2130,12 +2412,14 @@ public sealed partial class TenantOwnerManagerForm
         var title = chart?.Title ?? InsightMetricTitle(metric);
         var subtitle = $"{InsightFiltersSummary()} · source records";
         var grid = new DataGridView();
+        List<CrmInsightDetailDto>? sourceRows = null;
+        string? retentionReason = null;
         StyleGrid(grid);
 
         string? notice = _insightsLoadState switch
         {
             InsightsLoadState.Loading => "Records are loading for the selected dates and branch...",
-            InsightsLoadState.Failed => "Insights could not be loaded. Check the connection, then load insights again.",
+            InsightsLoadState.Failed => "Could not load insights. Check the connection and try again.",
             InsightsLoadState.NotLoaded => "Load insights to see the records behind this figure.",
             _ => null
         };
@@ -2145,8 +2429,10 @@ public sealed partial class TenantOwnerManagerForm
 
         if (notice is null && _insights is not null)
         {
-            var rows = _insights.Details
+            sourceRows = _insights.Details
                 .Where(row => string.Equals(row.Metric, metric, StringComparison.Ordinal))
+                .ToList();
+            var rows = sourceRows
                 .Select(row => new InsightRecordRow(
                     row.Reference,
                     row.Label,
@@ -2156,6 +2442,7 @@ public sealed partial class TenantOwnerManagerForm
                     row.Quantity,
                     row.Detail))
                 .ToList();
+            retentionReason = BuildRetentionInsightReason(metric, title, sourceRows);
 
             AddGridColumn(grid, nameof(InsightRecordRow.Reference), "Reference", DataGridViewAutoSizeColumnMode.Fill, 100, 80);
             AddGridColumn(grid, nameof(InsightRecordRow.Customer), "Customer / record", DataGridViewAutoSizeColumnMode.Fill, 170, 120, wrap: true);
@@ -2171,13 +2458,61 @@ public sealed partial class TenantOwnerManagerForm
             subtitle = $"{InsightFiltersSummary()} · {rows.Count:N0} record(s)";
             if (rows.Count == 0)
             {
-                notice = "No records in the loaded period and branch contribute to this figure. " +
-                    "Widen the dates or clear the branch filter, then load insights again.";
+                notice = "No records match these filters. Widen the dates or clear the branch filter, " +
+                    "then reload insights.";
             }
         }
 
-        using var dialog = new InsightRecordsDialog(title, subtitle, grid, notice);
+        var insightBranchId = _insights?.BranchId;
+        Func<IWin32Window, Task>? createRetentionAction = _isOwnerManager
+            ? owner => CreateRetentionActionAsync(
+                owner,
+                retentionReason ?? $"CRM insight: {title} · {InsightFiltersSummary()}.",
+                insightBranchId)
+            : null;
+        using var dialog = new InsightRecordsDialog(
+            title,
+            subtitle,
+            grid,
+            notice,
+            createRetentionAction,
+            sourceRows is { Count: > 0 });
         dialog.ShowDialog(this);
+    }
+
+    private string BuildRetentionInsightReason(
+        string metric,
+        string title,
+        IReadOnlyList<CrmInsightDetailDto> rows)
+    {
+        var parts = new List<string> { $"CRM insight: {title}." };
+        var description = _insights?.Charts
+            .FirstOrDefault(chart => string.Equals(chart.Key, metric, StringComparison.Ordinal))
+            ?.Subtitle
+            ?? _insights?.Kpis
+                .FirstOrDefault(kpi => string.Equals(kpi.Key, metric, StringComparison.Ordinal))
+                ?.Description;
+        if (!string.IsNullOrWhiteSpace(description))
+            parts.Add(description.Trim().TrimEnd('.') + ".");
+
+        parts.Add($"{rows.Count:N0} source record(s) for {InsightFiltersSummary()}.");
+
+        var amountRows = rows.Where(row => row.Amount.HasValue).ToList();
+        if (amountRows.Count > 0)
+        {
+            var amountTotal = amountRows.Sum(row => row.Amount ?? 0m);
+            parts.Add($"Recorded amounts total {TenantCurrencyFormatter.Format(amountTotal)}.");
+        }
+
+        var quantityRows = rows.Where(row => row.Quantity.HasValue).ToList();
+        if (quantityRows.Count > 0)
+        {
+            var quantityTotal = quantityRows.Sum(row => row.Quantity ?? 0);
+            parts.Add($"Recorded quantity/points total {quantityTotal:N0}.");
+        }
+
+        parts.Add("Review the source records and choose the follow-up strategy.");
+        return string.Join(" ", parts);
     }
 
     private static DateTime? ToLocalDisplay(DateTime? value) => value is { } utc
@@ -2194,21 +2529,7 @@ public sealed partial class TenantOwnerManagerForm
         try
         {
             _retentionActions = await _ownerApi.GetRetentionActionsAsync();
-            _retentionGrid.DataSource = _retentionActions
-                .Select(action => new RetentionGridRow(
-                    action.Id,
-                    action.Name,
-                    action.TargetSegment,
-                    action.Scope == "Branch" ? action.BranchName ?? "Branch" : "Company",
-                    action.ResponsibleTeam,
-                    action.DueDateUtc,
-                    action.Status))
-                .ToList();
-            SizeColumnsToContent(_retentionGrid);
-            UpdateRetentionButtons();
-            _retentionStatus.Text = _retentionActions.Count == 0
-                ? "No retention actions yet. Use New retention action to record a follow-up plan."
-                : $"{_retentionActions.Count} action(s). Status changes are recorded in the audit history.";
+            BindRetentionRows();
         }
         catch (HttpRequestException exception)
         {
@@ -2220,6 +2541,35 @@ public sealed partial class TenantOwnerManagerForm
         {
             _retentionRefresh.Enabled = true;
         }
+    }
+
+    private void BindRetentionRows()
+    {
+        var query = _workspaceSearches.GetValueOrDefault(WorkspaceView.Retention, string.Empty).Trim();
+        var rows = _retentionActions.Select(action => new RetentionGridRow(
+                action.Id,
+                action.Name,
+                action.TargetSegment,
+                action.Scope == "Branch" ? action.BranchName ?? "Branch" : "Company",
+                action.ResponsibleTeam,
+                action.DueDateUtc,
+                action.Status))
+            .ToList();
+        var visibleRows = string.IsNullOrEmpty(query)
+            ? rows
+            : rows.Where(row => MatchesSearch(query,
+                row.Name, row.TargetSegment, row.ScopeLabel, row.ResponsibleTeam,
+                row.DueDateUtc, row.Status)).ToList();
+
+        _retentionGrid.DataSource = null;
+        _retentionGrid.DataSource = visibleRows;
+        SizeColumnsToContent(_retentionGrid);
+        UpdateRetentionButtons();
+        _retentionStatus.Text = _retentionActions.Count == 0
+            ? "No retention actions yet. Use New retention action to record a follow-up plan."
+            : string.IsNullOrEmpty(query)
+                ? $"{_retentionActions.Count} action(s). Status changes are recorded in the audit history."
+                : $"Showing {visibleRows.Count:N0} of {_retentionActions.Count:N0} action(s) matching \"{query}\".";
     }
 
     private RetentionActionDto? SelectedRetention()
@@ -2238,7 +2588,19 @@ public sealed partial class TenantOwnerManagerForm
         _changeRetentionStatus.Enabled = open;
     }
 
-    private async Task CreateRetentionActionAsync()
+    private Task CreateRetentionActionAsync()
+    {
+        var chart = _insights?.Charts.FirstOrDefault(item => item.Key == _selectedInsightMetric);
+        var suggestedInsight = chart is null
+            ? "Manual follow-up recorded by the retention team"
+            : $"{chart.Title}: {chart.Subtitle}";
+        return CreateRetentionActionAsync(this, suggestedInsight, null);
+    }
+
+    private async Task CreateRetentionActionAsync(
+        IWin32Window dialogOwner,
+        string suggestedInsight,
+        Guid? defaultBranchId)
     {
         if (_retentionCustomers.Count == 0)
         {
@@ -2254,16 +2616,15 @@ public sealed partial class TenantOwnerManagerForm
             }
         }
 
-        var chart = _insights?.Charts.FirstOrDefault(item => item.Key == _selectedInsightMetric);
         using var dialog = new RetentionActionDialog(
             null,
-            chart is null
-                ? "Manual follow-up recorded by the retention team"
-                : $"{chart.Title}: {chart.Subtitle}",
+            suggestedInsight,
             _retentionCustomers,
             _ownerBranches,
-            _isOwnerManager);
-        if (dialog.ShowDialog(this) != DialogResult.OK)
+            _canManageBranches,
+            _isOwnerManager,
+            defaultBranchId);
+        if (dialog.ShowDialog(dialogOwner) != DialogResult.OK)
             return;
 
         try
@@ -2271,6 +2632,8 @@ public sealed partial class TenantOwnerManagerForm
             await _ownerApi.CreateRetentionActionAsync(dialog.Request);
             await RefreshRetentionAsync();
             _retentionStatus.Text = "Retention action saved as Planned.";
+            if (dialogOwner is InsightRecordsDialog insightRecordsDialog)
+                insightRecordsDialog.RetentionActionSaved();
         }
         catch (HttpRequestException exception)
         {
@@ -2316,6 +2679,7 @@ public sealed partial class TenantOwnerManagerForm
             detail.Action.SourceInsight,
             _retentionCustomers,
             _ownerBranches,
+            _canManageBranches,
             _isOwnerManager);
         if (dialog.ShowDialog(this) != DialogResult.OK)
             return;

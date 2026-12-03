@@ -11,6 +11,6 @@ ThreadFlow is a multi-tenant ERP system with CRM capabilities, organized into th
 
 ## Database plan
 
-Each tenant will have one business database containing both ERP and CRM data. A separate master database will hold platform-level tenant and subscription information. Local and cloud copies will use matching migrations and tenant-scoped data synchronization. The API's `MasterErp` connection setting defaults to local SQL Server; override it with the `ConnectionStrings__MasterErp` environment variable for another environment. Do not put cloud credentials in source-controlled settings.
+Each tenant has one business database containing both ERP and CRM data. A separate master database holds platform-level tenant and subscription information. Each tenant record stores the configuration-key names for its local and cloud SQL Server connections; actual endpoint values and credentials stay in backend configuration. Hosting groups provide defaults for newly approved tenants. The API uses `MasterErp` for the catalog and supports `TenantServerA`, `TenantServerB`, and `TenantServerC` for the local tenant databases, plus matching `TenantCloudServerA/B/C` keys for cloud. Set those keys with environment variables such as `ConnectionStrings__TenantServerB` when databases are hosted on separate servers. The checked-in local defaults keep all local aliases on the current SQL Server until separate servers are provisioned. Do not put cloud credentials in source-controlled settings.
 
 See [docs/architecture.md](docs/architecture.md) for the current structure and decisions.

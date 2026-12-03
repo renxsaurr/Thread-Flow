@@ -1347,7 +1347,7 @@ public sealed partial class BranchManagerForm : Form
         _requestsHint.Text = _requests.Count == 0
             ? "No purchase orders are waiting for approval at this branch."
             : query.Length == 0
-                ? $"{_requests.Count} order(s) waiting. Approval unlocks Place order for Inventory/Purchasing."
+                ? $"{_requests.Count} order(s) waiting. Approving unlocks Place order."
                 : $"{rows.Count} of {_requests.Count} pending order approval(s) match the search.";
         UpdateRequestActions();
     }
@@ -1631,17 +1631,17 @@ public sealed partial class BranchManagerForm : Form
         {
             case WorkspacePage.Overview:
                 _title.Text = _branchName;
-                _subtitle.Text = "Your branch at a glance. Select a metric for details.";
+                _subtitle.Text = "Today at a glance. Select a metric.";
                 _search.PlaceholderText = "Search";
                 break;
             case WorkspacePage.Operations:
                 _title.Text = "Order approvals";
-                _subtitle.Text = "Approve or reject product and material order drafts for your branch.";
+                _subtitle.Text = "Order drafts awaiting your approval.";
                 _search.PlaceholderText = "Search order approvals";
                 break;
             case WorkspacePage.SaleApprovals:
                 _title.Text = "Sale approvals";
-                _subtitle.Text = "Cashier requests to void, refund or discount a completed sale.";
+                _subtitle.Text = "Void, refund and discount requests.";
                 _search.PlaceholderText = "Search sale approvals";
                 break;
             default:

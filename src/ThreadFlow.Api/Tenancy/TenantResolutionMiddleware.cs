@@ -133,7 +133,15 @@ public sealed class TenantResolutionMiddleware(RequestDelegate next)
             _ => string.Empty
         };
 
-        if (string.IsNullOrWhiteSpace(databaseName))
+        var connectionStringName = databaseTarget switch
+        {
+            "Local" => tenant.LocalConnectionStringName,
+            "Cloud" => tenant.CloudConnectionStringName,
+            _ => string.Empty
+        };
+
+        if (string.IsNullOrWhiteSpace(databaseName) ||
+            string.IsNullOrWhiteSpace(connectionStringName))
         {
             await WriteErrorAsync(
                 context,
@@ -142,7 +150,12 @@ public sealed class TenantResolutionMiddleware(RequestDelegate next)
             return;
         }
 
-        currentTenant.Set(tenant.Id, tenant.Code, tenant.CompanySize, databaseName);
+        currentTenant.Set(
+            tenant.Id,
+            tenant.Code,
+            tenant.CompanySize,
+            databaseName,
+            connectionStringName);
         await next(context);
     }
 

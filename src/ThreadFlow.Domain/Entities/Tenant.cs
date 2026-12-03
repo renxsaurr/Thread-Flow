@@ -11,5 +11,9 @@ public sealed class Tenant
     public bool IsActive { get; set; } = true;
     public string LocalDatabaseName { get; set; } = string.Empty;
     public string CloudDatabaseName { get; set; } = string.Empty;
+    /// <summary>Configuration key for this tenant's local SQL Server connection.</summary>
+    public string LocalConnectionStringName { get; set; } = string.Empty;
+    /// <summary>Configuration key for this tenant's cloud SQL Server connection.</summary>
+    public string CloudConnectionStringName { get; set; } = string.Empty;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 }

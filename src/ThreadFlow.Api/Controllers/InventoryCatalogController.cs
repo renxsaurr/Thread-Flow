@@ -79,6 +79,16 @@ public sealed class InventoryCatalogController(
                 product.IsActive))
             .ToListAsync(cancellationToken);
 
+        if (!TenantPlanFeatures.SupportsSupplyChain(currentTenant.CompanySize))
+        {
+            return Ok(products.Select(product => product with
+            {
+                SupplierId = null,
+                SupplierName = null,
+                SupplierCount = 0
+            }).ToList());
+        }
+
         var productIds = products.Select(product => product.Id).ToArray();
         var supplierNames = await (
             from supplierProduct in tenantDb.SupplierProducts.AsNoTracking()
@@ -100,6 +110,7 @@ public sealed class InventoryCatalogController(
     }
 
     [HttpGet("products/{productId:guid}/suppliers")]
+    [RequireSmallTenantPlan]
     public async Task<ActionResult<IReadOnlyList<InventoryProductSupplierOfferDto>>> GetProductSupplierOffers(
         Guid productId, CancellationToken cancellationToken)
     {
@@ -120,6 +131,7 @@ public sealed class InventoryCatalogController(
     }
 
     [HttpGet("receipts")]
+    [RequireSmallTenantPlan]
     public async Task<ActionResult<IReadOnlyList<InventoryStockReceiptDto>>> GetReceipts(
         [FromQuery] Guid branchId,
         CancellationToken cancellationToken)
@@ -158,6 +170,9 @@ public sealed class InventoryCatalogController(
         [FromBody] SaveInventoryProductRequest request,
         CancellationToken cancellationToken)
     {
+        if (!TenantPlanFeatures.SupportsSupplyChain(currentTenant.CompanySize) && request.SupplierId is not null)
+            return BadRequest(new { error = "Supplier links are available on Small and Medium tenant plans." });
+
         var error = await ValidateProductAsync(request, null, cancellationToken);
         if (error is not null)
             return BadRequest(new { error });
@@ -208,6 +223,9 @@ public sealed class InventoryCatalogController(
         [FromBody] SaveInventoryProductRequest request,
         CancellationToken cancellationToken)
     {
+        if (!TenantPlanFeatures.SupportsSupplyChain(currentTenant.CompanySize) && request.SupplierId is not null)
+            return BadRequest(new { error = "Supplier links are available on Small and Medium tenant plans." });
+
         var product = await tenantDb.Products.SingleOrDefaultAsync(
             item => item.Id == id, cancellationToken);
         if (product is null)
@@ -271,6 +289,7 @@ public sealed class InventoryCatalogController(
     }
 
     [HttpGet("suppliers")]
+    [RequireSmallTenantPlan]
     public async Task<ActionResult<IReadOnlyList<InventorySupplierDto>>> GetSuppliers(
         CancellationToken cancellationToken)
     {
@@ -285,6 +304,7 @@ public sealed class InventoryCatalogController(
     }
 
     [HttpPost("suppliers")]
+    [RequireSmallTenantPlan]
     public async Task<ActionResult<InventorySupplierDto>> CreateSupplier(
         [FromBody] SaveInventorySupplierRequest request,
         CancellationToken cancellationToken)
@@ -310,6 +330,7 @@ public sealed class InventoryCatalogController(
     }
 
     [HttpPut("suppliers/{id:guid}")]
+    [RequireSmallTenantPlan]
     public async Task<ActionResult<InventorySupplierDto>> UpdateSupplier(
         Guid id,
         [FromBody] SaveInventorySupplierRequest request,
@@ -334,6 +355,7 @@ public sealed class InventoryCatalogController(
     }
 
     [HttpPatch("suppliers/{id:guid}/status")]
+    [RequireSmallTenantPlan]
     public async Task<IActionResult> SetSupplierStatus(
         Guid id,
         [FromBody] SetCatalogStatusRequest request,
@@ -350,6 +372,7 @@ public sealed class InventoryCatalogController(
     }
 
     [HttpGet("suppliers/{supplierId:guid}/products")]
+    [RequireSmallTenantPlan]
     public async Task<ActionResult<IReadOnlyList<SupplierProductDto>>> GetSupplierProducts(
         Guid supplierId, CancellationToken cancellationToken)
     {
@@ -371,6 +394,7 @@ public sealed class InventoryCatalogController(
     }
 
     [HttpPut("suppliers/{supplierId:guid}/products")]
+    [RequireSmallTenantPlan]
     public async Task<IActionResult> ReplaceSupplierProducts(
         Guid supplierId, [FromBody] ReplaceSupplierProductsRequest request,
         CancellationToken cancellationToken)

@@ -91,6 +91,8 @@ namespace ThreadFlow.WinForms
 
         private readonly InventoryCatalogApiClient _api = new();
         private readonly bool _canTransferBranches;
+        private readonly bool _supportsSupplyChain;
+        private string OrderApproverLabel => _canTransferBranches ? "Branch Manager" : "Tenant Owner";
 
         private readonly DataGridView _productsGrid = new();
         private readonly DataGridView _suppliersGrid = new();
@@ -246,6 +248,8 @@ namespace ThreadFlow.WinForms
             var user = ApiSession.Current?.User
                 ?? throw new InvalidOperationException("Sign in before opening the workspace.");
             _canTransferBranches = string.Equals(user.CompanySize, "Medium", StringComparison.OrdinalIgnoreCase);
+            _supportsSupplyChain = string.Equals(user.CompanySize, "Small", StringComparison.OrdinalIgnoreCase) ||
+                _canTransferBranches;
             _transferBranch.Visible = _canTransferBranches;
 
             // Apply the shared palette first, then style our own controls the same way the
@@ -467,6 +471,7 @@ namespace ThreadFlow.WinForms
             _newProduct.Size = new Size(130, ButtonHeight);
             _editProduct.Size = new Size(80, ButtonHeight);
             _viewProductOffers.Size = new Size(168, ButtonHeight);
+            _viewProductOffers.Visible = _supportsSupplyChain;
             _toggleProduct.Size = new Size(116, ButtonHeight);
             _printSkuLabels.Size = new Size(142, ButtonHeight);
 
@@ -540,6 +545,7 @@ namespace ThreadFlow.WinForms
             _adjustStock.Size = new Size(150, ButtonHeight);
             _physicalCount.Size = new Size(124, ButtonHeight);
             _returnToSupplier.Size = new Size(140, ButtonHeight);
+            _returnToSupplier.Visible = _supportsSupplyChain;
             _transferBranch.Size = new Size(128, ButtonHeight);
 
             _lowStockOnly.CheckedChanged += (_, _) => BindStock();
@@ -731,37 +737,37 @@ namespace ThreadFlow.WinForms
                     break;
                 case InventoryPage.Orders:
                     _title.Text = "Purchase orders";
-                    _subtitle.Text = "Drafts and deliveries ordered from suppliers.";
+                    _subtitle.Text = "Orders from draft to delivery.";
                     _ordersGrid.Focus();
                     break;
                 case InventoryPage.StockControl:
                     _title.Text = "Stock control";
-                    _subtitle.Text = "On-hand quantities, reorder alerts and adjustments.";
+                    _subtitle.Text = "On-hand stock and reorder alerts.";
                     _stockGrid.Focus();
                     break;
                 case InventoryPage.StockHistory:
                     _title.Text = "Stock history";
-                    _subtitle.Text = "Every stock movement recorded at a branch.";
+                    _subtitle.Text = "Stock movements at this branch.";
                     _movementsGrid.Focus();
                     break;
                 case InventoryPage.Materials:
                     _title.Text = "Materials";
-                    _subtitle.Text = "Raw materials used to make finished products.";
+                    _subtitle.Text = "Raw materials for production.";
                     _materialsGrid.Focus();
                     break;
                 case InventoryPage.MaterialRequests:
                     _title.Text = "Material requests";
-                    _subtitle.Text = "Review and fulfill requests from Manufacturing.";
+                    _subtitle.Text = "Requests from Manufacturing.";
                     _materialRequestsGrid.Focus();
                     break;
                 case InventoryPage.MaterialOrders:
                     _title.Text = "Material purchase orders";
-                    _subtitle.Text = "Purchase raw materials from suppliers for a branch.";
+                    _subtitle.Text = "Raw materials from suppliers.";
                     _materialOrdersGrid.Focus();
                     break;
                 default:
                     _title.Text = "Stock receipts";
-                    _subtitle.Text = "Deliveries received against purchase orders at a branch.";
+                    _subtitle.Text = "Deliveries against purchase orders.";
                     _receiptsGrid.Focus();
                     break;
             }
@@ -959,12 +965,13 @@ namespace ThreadFlow.WinForms
             _sidebar.BackColor = SidebarBackColor;
             _sidebar.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left;
 
-            var navItems = new[]
-            {
-                _navProducts, _navSuppliers, _navReceipts, _navOrders, _navStockControl, _navStockHistory,
-                _navMaterials, _navMaterialRequests, _navMaterialOrders
-            };
-            for (var i = 0; i < navItems.Length; i++)
+            var navItems = new List<SidebarNavButton> { _navProducts };
+            if (_supportsSupplyChain)
+                navItems.AddRange([_navSuppliers, _navReceipts, _navOrders]);
+            navItems.AddRange([_navStockControl, _navStockHistory]);
+            if (_supportsSupplyChain)
+                navItems.AddRange([_navMaterials, _navMaterialRequests, _navMaterialOrders]);
+            for (var i = 0; i < navItems.Count; i++)
             {
                 var item = navItems[i];
                 item.Location = new Point(0, 16 + i * (NavItemHeight + 4));
@@ -995,10 +1002,7 @@ namespace ThreadFlow.WinForms
             _navLogout.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             _navLogout.Click += (_, _) => LogOut();
 
-            _sidebar.Controls.AddRange([
-                _navProducts, _navSuppliers, _navReceipts, _navOrders, _navStockControl, _navStockHistory,
-                _navMaterials, _navMaterialRequests, _navMaterialOrders, navDivider, _navLogout
-            ]);
+            _sidebar.Controls.AddRange([.. navItems, navDivider, _navLogout]);
 
             _sidebarEdge.Location = new Point(SidebarWidth, 0);
             _sidebarEdge.Size = new Size(1, FormHeight);
@@ -1395,6 +1399,8 @@ namespace ThreadFlow.WinForms
             AddGridColumn(_productsGrid, nameof(ProductRow.Size), "Size", fit, 100, 60);
             AddGridColumn(_productsGrid, nameof(ProductRow.UnitPrice), "Unit price", fit, 100, 90, format: "C2", alignRight: true);
             AddGridColumn(_productsGrid, nameof(ProductRow.Supplier), "Suppliers", fit, 100, 90);
+            if (_productsGrid.Columns[nameof(ProductRow.Supplier)] is { } supplierColumn)
+                supplierColumn.Visible = _supportsSupplyChain;
             AddGridColumn(_productsGrid, nameof(ProductRow.OnHand), "On hand", fit, 100, 80, format: "N0", alignRight: true);
             AddGridColumn(_productsGrid, StatusColumn, "Status", fit, 100, 90);
         }
@@ -1463,11 +1469,13 @@ namespace ThreadFlow.WinForms
             AddGridColumn(_movementsGrid, nameof(MovementRow.When), "When", fill, 90, 95, wrap: true, format: "g");
             AddGridColumn(_movementsGrid, nameof(MovementRow.Type), "Type", fit, 110, 95, wrap: true);
             AddGridColumn(_movementsGrid, nameof(MovementRow.Sku), "SKU", fit, 100, 80);
-            AddGridColumn(_movementsGrid, nameof(MovementRow.Product), "Product", fill, 150, 120, wrap: true);
+            AddGridColumn(_movementsGrid, nameof(MovementRow.Item), "Item", fill, 150, 120, wrap: true);
             AddGridColumn(_movementsGrid, nameof(MovementRow.Branch), "Branch", fill, 100, 90, wrap: true);
             AddGridColumn(_movementsGrid, nameof(MovementRow.Destination), "To branch", fill, 100, 90, wrap: true);
-            AddGridColumn(_movementsGrid, nameof(MovementRow.Quantity), "Quantity", fit, 100, 80, format: "N0", alignRight: true);
-            AddGridColumn(_movementsGrid, nameof(MovementRow.Change), "Change", fit, 100, 80, format: "+0;-0;0", alignRight: true);
+            if (_movementsGrid.Columns[nameof(MovementRow.Destination)] is { } destinationColumn)
+                destinationColumn.Visible = _canTransferBranches;
+            AddGridColumn(_movementsGrid, nameof(MovementRow.Quantity), "Quantity", fit, 140, 120, alignRight: true);
+            AddGridColumn(_movementsGrid, nameof(MovementRow.Change), "Change", fit, 140, 120, alignRight: true);
             AddGridColumn(_movementsGrid, nameof(MovementRow.Reference), "Reference", fill, 120, 100, wrap: true);
             AddGridColumn(_movementsGrid, nameof(MovementRow.Notes), "Notes", fill, 160, 120, wrap: true);
         }
@@ -1593,11 +1601,23 @@ namespace ThreadFlow.WinForms
         private async Task RefreshAllAsync(Guid? selectSupplierId = null)
         {
             await RefreshBranchesAsync();
-            await RefreshSuppliersAsync(selectSupplierId);
             await RefreshProductsAsync();
-            await RefreshReceiptsAsync();
-            await RefreshOrdersAsync();
             await RefreshMovementsAsync();
+            if (_supportsSupplyChain)
+            {
+                await RefreshSuppliersAsync(selectSupplierId);
+                await RefreshReceiptsAsync();
+                await RefreshOrdersAsync();
+            }
+            else
+            {
+                _suppliers = [];
+                _receipts = [];
+                _orders = [];
+                BindSuppliers();
+                BindReceipts();
+                BindOrders();
+            }
         }
 
         private async Task RefreshActiveViewAsync()
@@ -1846,7 +1866,7 @@ namespace ThreadFlow.WinForms
             _suppliersHintText = searching
                 ? rows.Count == 0
                     ? $"No suppliers match \"{query}\"."
-                    : $"Showing {rows.Count} matching supplier(s). Double-click a row to edit."
+                    : $"{rows.Count} matching supplier(s). Double-click to edit."
                 : rows.Count == 0
                     ? "No suppliers yet. Choose New supplier to add one."
                     : $"{rows.Count} supplier(s). Double-click a row to edit.";
@@ -1883,10 +1903,10 @@ namespace ThreadFlow.WinForms
                 : searching
                     ? rows.Count == 0
                         ? $"No stock receipts match \"{query}\"."
-                        : $"Showing {rows.Count} matching receipt(s) for {branchName}. Double-click a row for details."
+                        : $"{rows.Count} matching receipt(s) for {branchName}. Double-click for details."
                     : rows.Count == 0
                         ? $"No stock receipts yet for {branchName}."
-                        : $"Showing {rows.Count} recent stock receipt(s) for {branchName}. Double-click a row for details.";
+                        : $"{rows.Count} stock receipt(s) for {branchName}. Double-click for details.";
             RefreshHints();
         }
 
@@ -1923,10 +1943,10 @@ namespace ThreadFlow.WinForms
                 : searching
                     ? rows.Count == 0
                         ? $"No purchase orders match \"{query}\"."
-                        : $"Showing {rows.Count} matching purchase order(s). Select one to submit, place or receive it."
+                        : $"{rows.Count} matching order(s). Select one to act on it."
                     : rows.Count == 0
                         ? "No purchase orders yet. Choose New draft to create one."
-                        : $"{rows.Count} purchase order(s). Drafts need Branch Manager approval before they can be placed.";
+                        : $"Drafts need {OrderApproverLabel} approval.";
             RefreshHints();
             UpdateOrderActions();
         }
@@ -1969,17 +1989,17 @@ namespace ThreadFlow.WinForms
             var summary = _lowStockOnly.Checked
                 ? lowStock.Count == 0
                     ? $"{branchName} has no items at or below their reorder level."
-                    : $"{lowStock.Count} item(s) at or below their reorder level at {branchName}."
+                    : $"{lowStock.Count} item(s) at or below reorder level."
                 : lowStock.Count == 0
                     ? $"{rows.Count} product(s) at {branchName}."
-                    : $"{rows.Count} product(s) at {branchName}. {lowStock.Count} need reordering.";
+                    : $"{rows.Count} product(s). {lowStock.Count} need reordering.";
 
             _stockHintText = branchName is null
                 ? "No available branch was found for this account."
                 : searching
                     ? rows.Count == 0
                         ? $"No stock items match \"{query}\"."
-                        : $"Showing {rows.Count} matching item(s). Double-click a row for details."
+                        : $"{rows.Count} matching item(s). Double-click for details."
                     : summary;
             RefreshHints();
             UpdateStockActions();
@@ -1996,11 +2016,12 @@ namespace ThreadFlow.WinForms
                     movement.OccurredAtUtc.ToLocalTime(),
                     movement.Type,
                     movement.Sku,
-                    movement.ProductName,
+                    movement.ItemName,
                     movement.BranchName,
                     movement.DestinationBranchName,
                     movement.Quantity,
                     movement.QuantityChange,
+                    movement.UnitOfMeasure,
                     movement.Reference,
                     movement.Notes))
                 .Select(ToMovementRow)
@@ -2017,10 +2038,10 @@ namespace ThreadFlow.WinForms
                 : searching
                     ? rows.Count == 0
                         ? $"No stock movements match \"{query}\"."
-                        : $"Showing {rows.Count} matching movement(s) for {branchName}. Double-click a row for details."
+                        : $"{rows.Count} matching movement(s). Double-click for details."
                     : rows.Count == 0
                         ? $"No stock movements recorded yet for {branchName}."
-                        : $"{rows.Count} stock movement(s) for {branchName}. Double-click a row for details.";
+                        : $"{rows.Count} stock movement(s) for {branchName}. Double-click for details.";
             RefreshHints();
         }
 
@@ -2079,14 +2100,22 @@ namespace ThreadFlow.WinForms
             movement.OccurredAtUtc.ToLocalTime(),
             movement.Type,
             movement.Sku,
-            movement.ProductName,
+            movement.ItemName,
             movement.BranchName,
             string.IsNullOrWhiteSpace(movement.DestinationBranchName) ? "—" : movement.DestinationBranchName,
-            movement.Quantity,
-            movement.QuantityChange,
+            FormatMovementQuantity(movement.Quantity, movement.UnitOfMeasure),
+            FormatMovementChange(movement.QuantityChange, movement.UnitOfMeasure),
             movement.Reference ?? string.Empty,
             movement.Notes ?? string.Empty,
             movement);
+
+        private static string FormatMovementQuantity(decimal quantity, string? unit) =>
+            string.IsNullOrWhiteSpace(unit) ? $"{quantity:#,##0.###}" : $"{quantity:#,##0.###} {unit}";
+
+        private static string FormatMovementChange(decimal quantityChange, string? unit) =>
+            string.IsNullOrWhiteSpace(unit)
+                ? quantityChange.ToString("+#,##0.###;-#,##0.###;0")
+                : $"{quantityChange:+#,##0.###;-#,##0.###;0} {unit}";
 
         // ---- Selection and button state ----
 
@@ -2361,7 +2390,7 @@ namespace ThreadFlow.WinForms
                 var answer = MessageBox.Show(
                     this,
                     $"Deactivate {product.Sku} — {product.Name}?\r\n\r\n" +
-                    "Deactivating keeps the product on record, so sales that already reference it stay intact. " +
+                    "Deactivating keeps the product on record, so existing sales stay intact. " +
                     "You can reactivate it at any time.",
                     "Confirm deactivation",
                     MessageBoxButtons.YesNo,
@@ -2535,7 +2564,7 @@ namespace ThreadFlow.WinForms
                 using var dialog = new EditorDialog(
                     "Supplier offers",
                     $"Suppliers for {product.Sku}",
-                    $"{product.Name} — {offers.Count} linked supplier(s). Manage offers from the Suppliers page.",
+                    $"{offers.Count} linked supplier(s). Manage them on the Suppliers page.",
                     "Done",
                     body,
                     190,
@@ -2812,7 +2841,7 @@ namespace ThreadFlow.WinForms
             using var dialog = new EditorDialog(
                 $"Products and pricing — {supplier.Name}",
                 "Supplier products and prices",
-                "Link existing catalog products and keep this supplier's quoted unit costs up to date.",
+                "Link catalog products and keep this supplier's prices current.",
                 "Save prices",
                 body,
                 body.Height,
@@ -2858,11 +2887,13 @@ namespace ThreadFlow.WinForms
                 $"When: {movement.OccurredAtUtc.ToLocalTime():f}\r\n" +
                 $"Type: {movement.Type}\r\n" +
                 $"SKU: {movement.Sku}\r\n" +
-                $"Product: {movement.ProductName}\r\n" +
+                $"Item: {movement.ItemName}\r\n" +
                 $"Branch: {movement.BranchName}\r\n" +
-                $"To branch: {(string.IsNullOrWhiteSpace(movement.DestinationBranchName) ? "—" : movement.DestinationBranchName)}\r\n" +
-                $"Quantity: {movement.Quantity}\r\n" +
-                $"Change: {movement.QuantityChange:+#;-#;0}\r\n" +
+                (_canTransferBranches
+                    ? $"To branch: {(string.IsNullOrWhiteSpace(movement.DestinationBranchName) ? "—" : movement.DestinationBranchName)}\r\n"
+                    : string.Empty) +
+                $"Quantity: {FormatMovementQuantity(movement.Quantity, movement.UnitOfMeasure)}\r\n" +
+                $"Change: {FormatMovementChange(movement.QuantityChange, movement.UnitOfMeasure)}\r\n" +
                 $"Reference: {(string.IsNullOrWhiteSpace(movement.Reference) ? "None" : movement.Reference)}\r\n" +
                 $"Notes: {(string.IsNullOrWhiteSpace(movement.Notes) ? "None" : movement.Notes)}",
                 "Stock movement details", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -2879,7 +2910,7 @@ namespace ThreadFlow.WinForms
 
             if (existing is not null && existing.Status is not ("Draft" or "Rejected" or "PendingApproval" or "Approved"))
             {
-                MessageBox.Show(this, "Only drafts, rejected, pending or approved purchase orders can be edited.",
+                MessageBox.Show(this, "Only draft, rejected, pending or approved orders can be edited.",
                     "Purchase orders", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -2922,7 +2953,7 @@ namespace ThreadFlow.WinForms
             if (productChoices.Count == 0)
             {
                 MessageBox.Show(this,
-                    "This supplier has no linked products yet. Add products and their quoted prices from the Suppliers page first.",
+                    "No linked products yet. Add them on the Suppliers page first.",
                     "Purchase orders", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -3098,7 +3129,7 @@ namespace ThreadFlow.WinForms
                 if (product.SelectedItem is not ProductChoice choice)
                 {
                     MessageBox.Show(addLine.FindForm(),
-                        "This supplier has no linked products. Add a product and its quoted price on the Suppliers page first.",
+                        "No linked products yet. Add one on the Suppliers page first.",
                         "Purchase order", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
@@ -3106,7 +3137,7 @@ namespace ThreadFlow.WinForms
                 if (lines.Any(line => line.ProductId == choice.Id))
                 {
                     MessageBox.Show(addLine.FindForm(),
-                        "That product is already on this order. Remove its current line first if you want to replace it.",
+                        "This product is already on the order. Remove its line first.",
                         "Purchase order", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
@@ -3177,7 +3208,7 @@ namespace ThreadFlow.WinForms
                     _ordersHintText = existing is null
                         ? $"Saved draft {saved.Number}."
                         : existing.Status is "PendingApproval" or "Approved"
-                            ? $"Updated {saved.Number}. Its previous approval was invalidated; submit it for approval again."
+                            ? $"Updated {saved.Number}. Submit it for approval again."
                             : $"Updated draft {saved.Number}.";
                     RefreshHints();
                     return null;
@@ -3192,7 +3223,7 @@ namespace ThreadFlow.WinForms
                 existing is null ? "New purchase order" : "Edit purchase order",
                 existing is null ? "New draft" : "Edit draft",
                 existing is null
-                    ? $"Drafting an order for {branch.Name}. Each order is for one supplier; create a separate draft for each supplier. Prices come from saved quotes."
+                    ? "One supplier per draft. Prices come from saved quotes."
                     : $"Updating {existing.Number} for {branch.Name}.",
                 "Save draft",
                 body,
@@ -3233,17 +3264,17 @@ namespace ThreadFlow.WinForms
             };
             var form = MakeFormGrid(1);
             form.RowStyles[0] = new RowStyle(SizeType.Absolute, 22 + noteFrameHeight + 4);
-            AddField(form, MakeField("Note for the Branch Manager", note, required: true, frameHeight: noteFrameHeight), 0, 0, span: 2);
+            AddField(form, MakeField($"Note for the {OrderApproverLabel}", note, required: true, frameHeight: noteFrameHeight), 0, 0, span: 2);
 
             async Task<string?> SaveAsync()
             {
                 if (note.Text.Trim().Length < 3)
-                    return "Enter a note of at least 3 characters so the manager can review the request.";
+                    return $"Enter a note of at least 3 characters so the {OrderApproverLabel} can review the request.";
                 try
                 {
                     await _api.SubmitPurchaseOrderForApprovalAsync(order.Id, note.Text.Trim());
                     await RefreshOrdersAsync();
-                    _ordersHintText = $"{order.Number} is waiting for Branch Manager approval.";
+                    _ordersHintText = $"{order.Number} is waiting for approval from the {OrderApproverLabel}.";
                     RefreshHints();
                     return null;
                 }
@@ -3254,8 +3285,8 @@ namespace ThreadFlow.WinForms
             }
 
             using var dialog = new EditorDialog("Submit purchase order", order.Number,
-                $"{order.SupplierName} · {TenantCurrencyFormatter.Format(order.Lines.Sum(line => line.QuantityOrdered * line.UnitCost))}. " +
-                "Not placed until the Branch Manager approves.",
+                $"Needs {OrderApproverLabel} approval before placing · " +
+                $"{TenantCurrencyFormatter.Format(order.Lines.Sum(line => line.QuantityOrdered * line.UnitCost))}.",
                 "Submit for approval", form, 22 + noteFrameHeight + 12, SaveAsync);
             dialog.ShowDialog(this);
         }
@@ -3464,12 +3495,10 @@ namespace ThreadFlow.WinForms
             change.Value = 1;
 
             var reason = new TextBox { MaxLength = 500 };
-            var reference = new TextBox { MaxLength = 80 };
 
-            var form = MakeFormGrid(3);
+            var form = MakeFormGrid(2);
             AddField(form, MakeField("Quantity change (+ adds, − removes)", change, required: true), 0, 0, span: 2);
             AddField(form, MakeField("Reason", reason, required: true), 0, 1, span: 2);
-            AddField(form, MakeField("Reference (optional)", reference), 0, 2, span: 2);
 
             async Task<string?> SaveAsync()
             {
@@ -3481,10 +3510,10 @@ namespace ThreadFlow.WinForms
 
                 try
                 {
-                    await _api.AdjustStockAsync(new AdjustInventoryStockRequest(
-                        branch.Id, product.Id, quantity, reason.Text.Trim(), reference.Text.Trim()));
+                    var result = await _api.AdjustStockAsync(new AdjustInventoryStockRequest(
+                        branch.Id, product.Id, quantity, reason.Text.Trim()));
                     await RefreshAllAsync();
-                    _stockHintText = $"Adjusted {product.Sku} by {quantity:+#;-#;0} unit(s).";
+                    _stockHintText = $"Adjusted {product.Sku} by {quantity:+#;-#;0}. Reference: {result.Reference}.";
                     RefreshHints();
                     return null;
                 }
@@ -3497,10 +3526,10 @@ namespace ThreadFlow.WinForms
             using var dialog = new EditorDialog(
                 "Stock control",
                 "Inventory adjustment",
-                $"{product.Sku} — {product.Name}. On hand: {product.QuantityOnHand}.",
+                $"{product.Sku} — {product.Name}. On hand: {product.QuantityOnHand}. Reference generated automatically.",
                 "Save adjustment",
                 form,
-                3 * FieldRowHeight,
+                2 * FieldRowHeight,
                 SaveAsync);
             dialog.ShowDialog(this);
         }
@@ -3987,11 +4016,11 @@ namespace ThreadFlow.WinForms
             DateTime When,
             string Type,
             string Sku,
-            string Product,
+            string Item,
             string Branch,
             string Destination,
-            int Quantity,
-            int Change,
+            string Quantity,
+            string Change,
             string Reference,
             string Notes,
             InventoryStockMovementDto Source);
@@ -6788,8 +6817,10 @@ namespace ThreadFlow.WinForms.ApiClient
         }
         public Task SetReorderLevelAsync(Guid branchId, Guid productId, int level, CancellationToken cancellationToken = default) =>
             SendNoContentAsync(() => Http.PutAsJsonAsync($"api/inventory/stock/{branchId}/{productId}/reorder-level", new SetInventoryReorderLevelRequest(level), cancellationToken), cancellationToken);
-        public Task AdjustStockAsync(AdjustInventoryStockRequest request, CancellationToken cancellationToken = default) =>
-            SendNoContentAsync(() => Http.PostAsJsonAsync("api/inventory/stock/adjustments", request, cancellationToken), cancellationToken);
+        public Task<AdjustInventoryStockResponse> AdjustStockAsync(
+            AdjustInventoryStockRequest request, CancellationToken cancellationToken = default) =>
+            SendAsync<AdjustInventoryStockResponse>(
+                () => Http.PostAsJsonAsync("api/inventory/stock/adjustments", request, cancellationToken), cancellationToken);
         public Task RecordStockCountAsync(RecordInventoryStockCountRequest request, CancellationToken cancellationToken = default) =>
             SendNoContentAsync(() => Http.PostAsJsonAsync("api/inventory/stock/counts", request, cancellationToken), cancellationToken);
         public Task ReturnStockAsync(ReturnInventoryStockRequest request, CancellationToken cancellationToken = default) =>
@@ -6892,9 +6923,10 @@ namespace ThreadFlow.WinForms.ApiClient
     public sealed record ReceivePurchaseOrderRequest(string? Reference, List<ReceivePurchaseOrderLineRequest> Lines);
     public sealed record InventoryLowStockDto(Guid ProductId, string Sku, string ProductName, int QuantityOnHand, int ReorderLevel);
     public sealed record SetInventoryReorderLevelRequest(int ReorderLevel);
-    public sealed record AdjustInventoryStockRequest(Guid BranchId, Guid ProductId, int QuantityChange, string Reason, string? Reference);
+    public sealed record AdjustInventoryStockRequest(Guid BranchId, Guid ProductId, int QuantityChange, string Reason);
+    public sealed record AdjustInventoryStockResponse(string Reference);
     public sealed record RecordInventoryStockCountRequest(Guid BranchId, Guid ProductId, int CountedQuantity, string? Reference, string? Notes);
     public sealed record ReturnInventoryStockRequest(Guid BranchId, Guid ProductId, Guid SupplierId, int Quantity, string Reason, string? Reference);
     public sealed record TransferInventoryStockRequest(Guid FromBranchId, Guid ToBranchId, Guid ProductId, int Quantity, string? Reference, string? Notes);
-    public sealed record InventoryStockMovementDto(Guid Id, string Type, string Sku, string ProductName, string BranchName, string? DestinationBranchName, int Quantity, int QuantityChange, string Reference, string Notes, DateTime OccurredAtUtc);
+    public sealed record InventoryStockMovementDto(Guid Id, string Type, string Sku, string ItemName, string BranchName, string? DestinationBranchName, decimal Quantity, decimal QuantityChange, string Reference, string Notes, DateTime OccurredAtUtc, string? UnitOfMeasure = null);
 }

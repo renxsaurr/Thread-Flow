@@ -98,6 +98,8 @@ public sealed class PlatformApplicationsController(
                 IsActive = false,
                 LocalDatabaseName = databaseName,
                 CloudDatabaseName = string.Empty,
+                LocalConnectionStringName = databaseGroup.LocalConnectionStringName,
+                CloudConnectionStringName = databaseGroup.CloudConnectionStringName,
                 CreatedAtUtc = DateTime.UtcNow
             };
             subscription = new TenantSubscription
@@ -146,7 +148,10 @@ public sealed class PlatformApplicationsController(
 
         try
         {
-            await databaseProvisioner.ProvisionAsync(tenant.LocalDatabaseName, cancellationToken);
+            await databaseProvisioner.ProvisionAsync(
+                tenant.LocalConnectionStringName,
+                tenant.LocalDatabaseName,
+                cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {

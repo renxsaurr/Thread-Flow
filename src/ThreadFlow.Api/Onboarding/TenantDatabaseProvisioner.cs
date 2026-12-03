@@ -9,12 +9,13 @@ public sealed class TenantDatabaseProvisioner(IConfiguration configuration)
     : ITenantDatabaseProvisioner
 {
     public async Task ProvisionAsync(
+        string connectionStringName,
         string databaseName,
         CancellationToken cancellationToken)
     {
-        var serverConnection = configuration.GetConnectionString("TenantServer")
+        var serverConnection = configuration.GetConnectionString(connectionStringName)
             ?? throw new InvalidOperationException(
-                "Connection string 'TenantServer' is not configured.");
+                $"Tenant SQL Server connection '{connectionStringName}' is not configured.");
 
         var databaseConnection = new SqlConnectionStringBuilder(serverConnection)
         {

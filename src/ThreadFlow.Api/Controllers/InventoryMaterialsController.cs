@@ -15,6 +15,7 @@ namespace ThreadFlow.Api.Controllers;
 /// <summary>Raw-material catalog, procurement, and production material issue workflow.</summary>
 [ApiController]
 [Authorize(Roles = ThreadFlowRoles.InventoryPurchasingStaff)]
+[RequireSmallTenantPlan]
 [Route("api/inventory/materials")]
 public sealed class InventoryMaterialsController(
     TenantDbContext db,
@@ -309,11 +310,12 @@ public sealed class InventoryMaterialsController(
         if (stock.QuantityOnHand + request.QuantityChange < 0)
             return BadRequest(new { error = "The adjustment would make on-hand stock negative." });
         stock.QuantityOnHand += request.QuantityChange;
+        var reference = $"MAT-ADJ-{Guid.NewGuid():N}".ToUpperInvariant();
         AddMovement(request.BranchId, request.MaterialId, request.QuantityChange, "Material stock adjustment",
-            request.Reference, request.Reason);
+            reference, request.Reason);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return NoContent();
+        return Ok(new AdjustMaterialStockResponse(reference));
     }
 
     [HttpGet("requests")]
@@ -566,7 +568,8 @@ public sealed record MaterialOfferDto(Guid SupplierId, string SupplierName, deci
 public sealed record MaterialOfferRequest(Guid SupplierId, decimal UnitCost);
 public sealed record ReplaceMaterialOffersRequest(List<MaterialOfferRequest> Offers);
 public sealed record SetMaterialReorderLevelRequest(decimal ReorderLevel);
-public sealed record AdjustMaterialStockRequest(Guid BranchId, Guid MaterialId, decimal QuantityChange, string Reason, string? Reference);
+public sealed record AdjustMaterialStockRequest(Guid BranchId, Guid MaterialId, decimal QuantityChange, string Reason);
+public sealed record AdjustMaterialStockResponse(string Reference);
 public sealed record SubmitMaterialOrderApprovalRequest(string? Note);
 public sealed record SaveMaterialPurchaseOrderLineRequest(Guid MaterialId, decimal Quantity);
 public sealed record SaveMaterialPurchaseOrderRequest(Guid BranchId, Guid SupplierId, DateTime? ExpectedAtUtc, string? Notes, List<SaveMaterialPurchaseOrderLineRequest> Lines);
