@@ -1079,7 +1079,9 @@ public sealed class TenantAdminForm : Form
                     user.Email,
                     FormatRoles(user.Roles),
                     user.BranchName ?? (user.Roles.Contains("TenantAdmin", StringComparer.OrdinalIgnoreCase) ||
-                                        user.Roles.Contains("TenantOwnerManager", StringComparer.OrdinalIgnoreCase)
+                                        user.Roles.Contains("TenantOwnerManager", StringComparer.OrdinalIgnoreCase) ||
+                                        user.Roles.Contains("HROfficer", StringComparer.OrdinalIgnoreCase) ||
+                                        user.Roles.Contains("PayrollOfficer", StringComparer.OrdinalIgnoreCase)
                         ? "Company-wide"
                         : "Unassigned"),
                     user.InvitationPending ? "Invitation pending" : "Setup complete",
@@ -2818,6 +2820,8 @@ internal static class ThreadFlowRoleLabels
         "CustomerServiceAgent" => "Customer Service Agent",
         "InventoryPurchasingStaff" => "Inventory/Purchasing Staff",
         "Manufacturing" => "Manufacturing",
+        "HROfficer" => "HR Officer",
+        "PayrollOfficer" => "Payroll Officer",
         _ => role
     };
 }

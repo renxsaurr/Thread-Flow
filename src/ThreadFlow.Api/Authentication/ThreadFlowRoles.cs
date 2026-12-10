@@ -10,10 +10,12 @@ public static class ThreadFlowRoles
     public const string CustomerServiceAgent = "CustomerServiceAgent";
     public const string InventoryPurchasingStaff = "InventoryPurchasingStaff";
     public const string Manufacturing = "Manufacturing";
+    public const string HROfficer = "HROfficer";
+    public const string PayrollOfficer = "PayrollOfficer";
 
     public const string TenantWorkspaceUsers = TenantAdmin + "," + TenantOwnerManager + "," +
         BranchManager + "," + SalesClerk + "," + CustomerServiceAgent + "," + InventoryPurchasingStaff +
-        "," + Manufacturing;
+        "," + Manufacturing + "," + HROfficer + "," + PayrollOfficer;
 
     public static readonly IReadOnlyList<string> TenantAssignableEmployeeRoles =
     [
@@ -21,6 +23,8 @@ public static class ThreadFlowRoles
         CustomerServiceAgent,
         InventoryPurchasingStaff,
         Manufacturing,
+        HROfficer,
+        PayrollOfficer,
         TenantOwnerManager,
         BranchManager
     ];

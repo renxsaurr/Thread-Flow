@@ -1,0 +1,745 @@
+using System.Net.Http.Json;
+
+namespace ThreadFlow.WinForms.ApiClient;
+
+/// <summary>
+/// Attendance and payroll calls. The tenant, the plan and (for a Branch Manager) the branch all
+/// come from the signed-in token, so none of these requests carry a tenant or branch override.
+/// </summary>
+public sealed class PayrollApiClient
+{
+    private static readonly HttpClient Http = new()
+    {
+        BaseAddress = new Uri("http://localhost:5086/")
+    };
+
+    // ---- Attendance -------------------------------------------------------------------------
+
+    public async Task<AttendanceContextDto> GetAttendanceContextAsync(
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<AttendanceContextDto>(
+            await Http.GetAsync("api/attendance/context", cancellationToken), cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty attendance context.");
+    }
+
+    public async Task<AttendanceOptionsDto> GetAttendanceOptionsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<AttendanceOptionsDto>(
+            await Http.GetAsync("api/attendance/options", cancellationToken), cancellationToken)
+            ?? throw new InvalidOperationException("The API returned empty attendance options.");
+    }
+
+    public async Task<List<AttendanceRowDto>> GetAttendanceAsync(
+        DateTime from,
+        DateTime to,
+        Guid? branchId = null,
+        Guid? employeeId = null,
+        string? status = null,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        var url = "api/attendance" + BuildAttendanceQuery(from, to, branchId, employeeId, status);
+        return await ReadAsync<List<AttendanceRowDto>>(
+            await Http.GetAsync(url, cancellationToken), cancellationToken) ?? [];
+    }
+
+    public async Task<AttendanceDetailDto> GetAttendanceDetailAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<AttendanceDetailDto>(
+            await Http.GetAsync($"api/attendance/{id}", cancellationToken), cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty attendance entry.");
+    }
+
+    public async Task<AttendanceDetailDto> CreateAttendanceAsync(
+        SaveAttendanceDto entry,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<AttendanceDetailDto>(
+            await Http.PostAsJsonAsync("api/attendance", entry, cancellationToken), cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty attendance entry.");
+    }
+
+    public async Task<AttendanceDetailDto> UpdateAttendanceAsync(
+        Guid id,
+        SaveAttendanceDto entry,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<AttendanceDetailDto>(
+            await Http.PutAsJsonAsync($"api/attendance/{id}", entry, cancellationToken), cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty attendance entry.");
+    }
+
+    public async Task<AttendanceDetailDto> SubmitAttendanceAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<AttendanceDetailDto>(
+            await Http.PostAsync($"api/attendance/{id}/submit", null, cancellationToken), cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty attendance entry.");
+    }
+
+    public async Task<int> SubmitAttendancePeriodAsync(
+        DateTime from,
+        DateTime to,
+        Guid? branchId = null,
+        Guid? employeeId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        var response = await Http.PostAsJsonAsync(
+            "api/attendance/submit-period",
+            new AttendanceQueryDto(from, to, branchId, employeeId, null),
+            cancellationToken);
+        var result = await ReadAsync<SubmitPeriodResultDto>(response, cancellationToken);
+        return result?.Submitted ?? 0;
+    }
+
+    public async Task<AttendanceDetailDto> ReviewAttendanceAsync(
+        Guid id,
+        bool approve,
+        string? note,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<AttendanceDetailDto>(
+            await Http.PostAsJsonAsync(
+                $"api/attendance/{id}/review",
+                new ReviewDto(approve, note),
+                cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty attendance entry.");
+    }
+
+    public async Task<AttendanceDetailDto> LockAttendanceAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<AttendanceDetailDto>(
+            await Http.PostAsync($"api/attendance/{id}/lock", null, cancellationToken), cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty attendance entry.");
+    }
+
+    public async Task<AttendanceDetailDto> RequestAttendanceCorrectionAsync(
+        Guid id,
+        string reason,
+        SaveAttendanceDto values,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<AttendanceDetailDto>(
+            await Http.PostAsJsonAsync(
+                $"api/attendance/{id}/corrections",
+                new AttendanceCorrectionRequestDto(reason, values),
+                cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty attendance entry.");
+    }
+
+    public async Task<AttendanceDetailDto> DecideAttendanceCorrectionAsync(
+        Guid correctionId,
+        bool approve,
+        string? note,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<AttendanceDetailDto>(
+            await Http.PostAsJsonAsync(
+                $"api/attendance/corrections/{correctionId}/decision",
+                new ReviewDto(approve, note),
+                cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty attendance entry.");
+    }
+
+    // ---- Payroll ----------------------------------------------------------------------------
+
+    public async Task<List<PayrollEmployeeDto>> GetPayEmployeesAsync(
+        string? search = null,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        var url = "api/payroll/employees";
+        if (!string.IsNullOrWhiteSpace(search))
+            url += $"?search={Uri.EscapeDataString(search.Trim())}";
+
+        return await ReadAsync<List<PayrollEmployeeDto>>(
+            await Http.GetAsync(url, cancellationToken), cancellationToken) ?? [];
+    }
+
+    public async Task<List<CompensationHistoryDto>> GetCompensationHistoryAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<List<CompensationHistoryDto>>(
+            await Http.GetAsync($"api/payroll/employees/{employeeId}/compensation", cancellationToken),
+            cancellationToken) ?? [];
+    }
+
+    public async Task<List<CompensationHistoryDto>> AddCompensationHistoryAsync(
+        Guid employeeId,
+        AddCompensationHistoryDto version,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<List<CompensationHistoryDto>>(
+            await Http.PostAsJsonAsync(
+                $"api/payroll/employees/{employeeId}/compensation", version, cancellationToken),
+            cancellationToken) ?? [];
+    }
+
+    public async Task<PayrollContextDto> GetPayrollContextAsync(
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<PayrollContextDto>(
+            await Http.GetAsync("api/payroll/context", cancellationToken), cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty payroll context.");
+    }
+
+    public async Task<PayrollSettingsDto> GetPayrollSettingsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<PayrollSettingsDto>(
+            await Http.GetAsync("api/payroll/settings", cancellationToken), cancellationToken)
+            ?? throw new InvalidOperationException("The API returned empty payroll settings.");
+    }
+
+    public async Task<PayrollSettingsDto> SavePayrollSettingsAsync(
+        SavePayrollSettingsDto settings,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<PayrollSettingsDto>(
+            await Http.PutAsJsonAsync("api/payroll/settings", settings, cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned empty payroll settings.");
+    }
+
+    public async Task<List<PayComponentDto>> GetPayComponentsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<List<PayComponentDto>>(
+            await Http.GetAsync("api/payroll/components", cancellationToken), cancellationToken) ?? [];
+    }
+
+    public async Task<PayComponentDto> AddPayComponentAsync(
+        SavePayComponentDto component,
+        AddPayComponentRateDto? rate,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<PayComponentDto>(
+            await Http.PostAsJsonAsync(
+                "api/payroll/components",
+                new CreatePayComponentDto(component, rate),
+                cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty pay component.");
+    }
+
+    public async Task<PayComponentDto> AddPayComponentRateAsync(
+        Guid componentId,
+        AddPayComponentRateDto rate,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<PayComponentDto>(
+            await Http.PostAsJsonAsync(
+                $"api/payroll/components/{componentId}/rates", rate, cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty pay component.");
+    }
+
+    public async Task<List<PayrollRunRowDto>> GetPayrollRunsAsync(
+        string? status = null,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        var url = "api/payroll/runs";
+        if (!string.IsNullOrWhiteSpace(status) && status != "All statuses")
+            url += $"?status={Uri.EscapeDataString(status)}";
+
+        return await ReadAsync<List<PayrollRunRowDto>>(
+            await Http.GetAsync(url, cancellationToken), cancellationToken) ?? [];
+    }
+
+    public async Task<PayrollRunDetailDto> GetPayrollRunAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<PayrollRunDetailDto>(
+            await Http.GetAsync($"api/payroll/runs/{id}", cancellationToken), cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty payroll run.");
+    }
+
+    public async Task<PayrollRunDetailDto> CreatePayrollRunAsync(
+        CreatePayrollRunDto run,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<PayrollRunDetailDto>(
+            await Http.PostAsJsonAsync("api/payroll/runs", run, cancellationToken), cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty payroll run.");
+    }
+
+    public async Task<PayrollRunDetailDto> CalculatePayrollRunAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<PayrollRunDetailDto>(
+            await Http.PostAsync($"api/payroll/runs/{id}/calculate", null, cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty payroll run.");
+    }
+
+    public async Task<PayrollRunDetailDto> SubmitPayrollRunAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<PayrollRunDetailDto>(
+            await Http.PostAsync($"api/payroll/runs/{id}/submit", null, cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty payroll run.");
+    }
+
+    public async Task<PayrollRunDetailDto> DecidePayrollRunAsync(
+        Guid id,
+        bool approve,
+        string? note,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<PayrollRunDetailDto>(
+            await Http.PostAsJsonAsync(
+                $"api/payroll/runs/{id}/decision",
+                new ReviewDto(approve, note),
+                cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty payroll run.");
+    }
+
+    public async Task<PayrollRunDetailDto> RecordPayrollPaymentAsync(
+        Guid id,
+        RecordPaymentDto payment,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<PayrollRunDetailDto>(
+            await Http.PostAsJsonAsync($"api/payroll/runs/{id}/payment", payment, cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty payroll run.");
+    }
+
+    public async Task<PayrollRunDetailDto> ClosePayrollRunAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<PayrollRunDetailDto>(
+            await Http.PostAsync($"api/payroll/runs/{id}/close", null, cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty payroll run.");
+    }
+
+    public async Task<PayslipDto> GetPayslipAsync(
+        Guid runId,
+        Guid employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<PayslipDto>(
+            await Http.GetAsync(
+                $"api/payroll/runs/{runId}/payslip/{employeeId}", cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty payslip.");
+    }
+
+    private static string BuildAttendanceQuery(
+        DateTime from,
+        DateTime to,
+        Guid? branchId,
+        Guid? employeeId,
+        string? status)
+    {
+        var parameters = new List<string>
+        {
+            $"from={from:yyyy-MM-dd}",
+            $"to={to:yyyy-MM-dd}"
+        };
+        if (branchId is Guid branch)
+            parameters.Add($"branchId={branch}");
+        if (employeeId is Guid employee)
+            parameters.Add($"employeeId={employee}");
+        if (!string.IsNullOrWhiteSpace(status) && status != "All statuses")
+            parameters.Add($"status={Uri.EscapeDataString(status.Trim())}");
+        return "?" + string.Join('&', parameters);
+    }
+
+    private static async Task<T?> ReadAsync<T>(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<T>(cancellationToken: cancellationToken);
+    }
+
+    private static async Task EnsureSuccessAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        if (response.IsSuccessStatusCode)
+            return;
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        throw new HttpRequestException(
+            ApiErrorText.Extract(body, (int)response.StatusCode), null, response.StatusCode);
+    }
+}
+
+// ---- Attendance DTOs ------------------------------------------------------------------------
+
+public sealed record AttendanceContextDto(
+    bool BranchEnabled, bool CanRecord, bool CanReview, string ScopeLabel, string BranchName);
+
+public sealed record AttendanceBranchDto(Guid Id, string Code, string Name)
+{
+    public override string ToString() => Name;
+}
+
+public sealed record AttendanceEmployeeDto(
+    Guid Id, string EmployeeNumber, string FullName, Guid? BranchId, string BranchName)
+{
+    public override string ToString() => $"{FullName} ({EmployeeNumber})";
+}
+
+public sealed record AttendanceOptionsDto(
+    bool BranchEnabled,
+    bool CanReview,
+    List<AttendanceBranchDto> Branches,
+    List<AttendanceEmployeeDto> Employees,
+    List<string> Statuses,
+    List<string> Types);
+
+public sealed record AttendanceRowDto(
+    Guid Id,
+    Guid EmployeeId,
+    string EmployeeNumber,
+    string EmployeeName,
+    string JobTitle,
+    Guid? BranchId,
+    string? BranchName,
+    DateTime WorkDate,
+    TimeSpan? ScheduledStart,
+    TimeSpan? ScheduledEnd,
+    DateTime? TimeIn,
+    DateTime? TimeOut,
+    int BreakMinutes,
+    string AttendanceType,
+    decimal OvertimeHours,
+    string Notes,
+    string Status,
+    string SubmittedBy,
+    DateTime? SubmittedAtUtc,
+    string ReviewedBy,
+    DateTime? ReviewedAtUtc,
+    string ReviewNote,
+    bool Locked,
+    bool HasPendingCorrection,
+    decimal WorkedHours)
+{
+    public string TimeInText => TimeIn?.ToString("HH:mm") ?? "—";
+    public string TimeOutText => TimeOut?.ToString("HH:mm") ?? "—";
+    public string WorkDateText => WorkDate.ToString("ddd, MMM d");
+    public string CorrectionLabel => HasPendingCorrection ? "Correction pending" : string.Empty;
+}
+
+public sealed record AttendanceAuditDto(string EventType, string Summary, string Actor, DateTime OccurredAtUtc);
+
+public sealed record AttendanceCorrectionDto(
+    Guid Id,
+    DateTime WorkDate,
+    DateTime? TimeIn,
+    DateTime? TimeOut,
+    int BreakMinutes,
+    string AttendanceType,
+    decimal OvertimeHours,
+    string Notes,
+    string Reason,
+    string Status,
+    string RequestedBy,
+    DateTime RequestedAtUtc,
+    string DecidedBy,
+    DateTime? DecidedAtUtc,
+    string DecisionNote)
+{
+    public string AboutText =>
+        $"{TimeIn?.ToString("HH:mm") ?? "—"}–{TimeOut?.ToString("HH:mm") ?? "—"}, break {BreakMinutes} min, OT {OvertimeHours:0.##}h";
+
+    public override string ToString() =>
+        $"{WorkDate:MMM d} · {AttendanceType} · {Status} · {RequestedBy}";
+}
+
+public sealed record AttendanceDetailDto(
+    AttendanceRowDto Row,
+    List<AttendanceAuditDto> History,
+    List<AttendanceCorrectionDto> Corrections);
+
+public sealed record SaveAttendanceDto(
+    Guid EmployeeId,
+    DateTime? WorkDate,
+    DateTime? TimeIn,
+    DateTime? TimeOut,
+    TimeSpan? ScheduledStart,
+    TimeSpan? ScheduledEnd,
+    int BreakMinutes,
+    string? AttendanceType,
+    decimal OvertimeHours,
+    string? Notes);
+
+public sealed record AttendanceCorrectionRequestDto(string? Reason, SaveAttendanceDto? Values);
+
+public sealed record AttendanceQueryDto(
+    DateTime? From, DateTime? To, Guid? BranchId, Guid? EmployeeId, string? Status);
+
+public sealed record SubmitPeriodResultDto(int Submitted);
+
+public sealed record ReviewDto(bool Approve, string? Note);
+
+// ---- Payroll DTOs ---------------------------------------------------------------------------
+
+public sealed record PayrollContextDto(
+    bool BranchEnabled,
+    bool CanManage,
+    bool CanApprove,
+    List<PayrollBranchDto> Branches,
+    string PolicyNote);
+
+public sealed record PayrollBranchDto(Guid Id, string Code, string Name)
+{
+    public override string ToString() => Name;
+}
+
+public sealed record PayrollEmployeeDto(
+    Guid Id,
+    string EmployeeNumber,
+    string EmployeeName,
+    string JobTitle,
+    string Department,
+    string BranchName,
+    string Status,
+    string PayBasis,
+    decimal? PayRate);
+
+public sealed record CompensationHistoryDto(
+    Guid Id,
+    string PayBasis,
+    decimal? PayRate,
+    DateTime EffectiveFrom,
+    DateTime? EffectiveTo,
+    string Note,
+    string CreatedBy,
+    DateTime CreatedAtUtc);
+
+public sealed record AddCompensationHistoryDto(
+    DateTime? EffectiveFrom,
+    string? PayBasis,
+    decimal? PayRate,
+    string? Note);
+
+public sealed record PayrollSettingsDto(
+    string PayFrequency,
+    int WorkingDaysPerMonth,
+    bool PaidLeaveEnabled,
+    int PayDateOffsetDays,
+    string PolicyNote,
+    DateTime UpdatedAtUtc,
+    string UpdatedBy);
+
+public sealed record SavePayrollSettingsDto(
+    string? PayFrequency,
+    int WorkingDaysPerMonth,
+    bool PaidLeaveEnabled,
+    int PayDateOffsetDays,
+    string? PolicyNote);
+
+public sealed record PayComponentRateDto(
+    Guid Id,
+    DateTime EffectiveFrom,
+    DateTime? EffectiveTo,
+    string CalculationType,
+    decimal Rate,
+    string BasisNote,
+    string RuleVersion);
+
+public sealed record PayComponentDto(
+    Guid Id,
+    string Code,
+    string Name,
+    string Kind,
+    bool IsStatutory,
+    bool IsActive,
+    int SortOrder,
+    string LegalReference,
+    string Notes,
+    PayComponentRateDto? CurrentRate,
+    List<PayComponentRateDto> Rates)
+{
+    public string KindLabel => Kind switch
+    {
+        "EmployerContribution" => "Employer contribution",
+        "NonCash" => "Non-cash",
+        _ => Kind
+    };
+
+    public string CurrentRateText => CurrentRate is null
+        ? "No rule version"
+        : $"{CurrentRate.CalculationType} {CurrentRate.Rate:0.####}";
+}
+
+public sealed record SavePayComponentDto(
+    string? Code,
+    string? Name,
+    string? Kind,
+    bool IsStatutory,
+    string? LegalReference,
+    string? Notes);
+
+public sealed record AddPayComponentRateDto(
+    DateTime? EffectiveFrom,
+    string? CalculationType,
+    decimal Rate,
+    string? BasisNote,
+    string? RuleVersion);
+
+public sealed record CreatePayComponentDto(
+    SavePayComponentDto Component, AddPayComponentRateDto? Rate);
+
+public sealed record PayrollRunRowDto(
+    Guid Id,
+    string Number,
+    DateTime PeriodStart,
+    DateTime PeriodEnd,
+    DateTime PayDate,
+    string Scope,
+    string? BranchName,
+    string Status,
+    int EmployeeCount,
+    decimal GrossTotal,
+    decimal DeductionTotal,
+    decimal NetTotal,
+    int ExceptionCount,
+    string CreatedBy,
+    DateTime CreatedAtUtc,
+    string DecisionNote,
+    DateTime? PaidDate,
+    string PaymentMethod,
+    string PaymentReference,
+    Guid? AdjustmentForRun,
+    string AdjustmentNote);
+
+public sealed record PayrollRunItemDto(
+    string Code,
+    string Name,
+    string Kind,
+    string CalculationType,
+    decimal Rate,
+    string BasisNote,
+    string RuleVersion,
+    decimal Amount,
+    bool IsStatutory,
+    string Note)
+{
+    public string KindLabel => Kind switch
+    {
+        "EmployerContribution" => "Employer",
+        "NonCash" => "Non-cash",
+        _ => Kind
+    };
+}
+
+public sealed record PayrollRunEmployeeDto(
+    Guid Id,
+    Guid EmployeeId,
+    string EmployeeNumber,
+    string EmployeeName,
+    string JobTitle,
+    string BranchName,
+    string PayBasis,
+    decimal? PayRate,
+    DateTime? CompensationEffectiveFrom,
+    string CompensationSource,
+    int DaysWorked,
+    int LeaveDays,
+    int AbsentDays,
+    decimal HoursWorked,
+    decimal OvertimeHours,
+    int AttendanceRecords,
+    decimal BasicPay,
+    decimal OvertimePay,
+    decimal OtherEarnings,
+    decimal AbsenceAdjustment,
+    decimal GrossPay,
+    decimal Deductions,
+    decimal EmployerContributions,
+    decimal NetPay,
+    string Status,
+    string Notes,
+    List<PayrollRunItemDto> Items);
+
+public sealed record PayrollBranchSummaryDto(
+    Guid? BranchId,
+    string BranchName,
+    int EmployeeCount,
+    decimal Gross,
+    decimal Deductions,
+    decimal Net);
+
+public sealed record PayrollRunEventDto(
+    string EventType, string Summary, string Note, string Actor, DateTime OccurredAtUtc);
+
+public sealed record PayrollRunDetailDto(
+    PayrollRunRowDto Run,
+    string PolicySnapshot,
+    List<PayrollRunEmployeeDto> Employees,
+    List<PayrollBranchSummaryDto> Branches,
+    List<PayrollRunEventDto> Events);
+
+public sealed record CreatePayrollRunDto(
+    DateTime? PeriodStart,
+    DateTime? PeriodEnd,
+    DateTime? PayDate,
+    string? Scope,
+    Guid? BranchId,
+    Guid? AdjustmentForRunId,
+    string? AdjustmentNote);
+
+public sealed record RecordPaymentDto(DateTime? PaidDate, string? Method, string? Reference);
+
+public sealed record PayslipDto(
+    string Number,
+    string EmployeeName,
+    string EmployeeNumber,
+    string BranchName,
+    DateTime PeriodStart,
+    DateTime PeriodEnd,
+    string Status,
+    decimal GrossPay,
+    decimal Deductions,
+    decimal NetPay,
+    List<PayrollRunItemDto> Items);

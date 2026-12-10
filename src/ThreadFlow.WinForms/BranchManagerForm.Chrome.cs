@@ -1054,6 +1054,35 @@ public sealed partial class BranchManagerForm
                         break;
                     }
 
+                case NavIcon.Inventory:
+                    {
+                        // A storage box with two visible shelves.
+                        var left = bounds.X + 2f * scale;
+                        var top = bounds.Y + 2f * scale;
+                        var right = bounds.Right - 2f * scale;
+                        var bottom = bounds.Bottom - 2f * scale;
+                        var middleY = top + (bottom - top) * 0.52f;
+                        g.DrawRectangle(pen, left, top, right - left, bottom - top);
+                        g.DrawLine(pen, left, middleY, right, middleY);
+                        g.DrawLine(pen, left + (right - left) * 0.5f, top,
+                            left + (right - left) * 0.5f, middleY);
+                        break;
+                    }
+
+                case NavIcon.Calendar:
+                    {
+                        // A timesheet: calendar frame with hangers and a short row mark.
+                        var u = bounds.Width / 18f;
+                        var x0 = bounds.X;
+                        var y0 = bounds.Y;
+                        g.DrawRectangle(pen, x0 + 2f * u, y0 + 3.5f * u, 14f * u, 12.5f * u);
+                        g.DrawLine(pen, x0 + 2f * u, y0 + 8f * u, x0 + 16f * u, y0 + 8f * u);
+                        g.DrawLine(pen, x0 + 6f * u, y0 + 1.5f * u, x0 + 6f * u, y0 + 5f * u);
+                        g.DrawLine(pen, x0 + 12f * u, y0 + 1.5f * u, x0 + 12f * u, y0 + 5f * u);
+                        g.DrawLine(pen, x0 + 5.5f * u, y0 + 12f * u, x0 + 8.5f * u, y0 + 12f * u);
+                        break;
+                    }
+
                 case NavIcon.LogOut:
                     {
                         // Open door bracket with an arrow leaving it.
@@ -1097,13 +1126,15 @@ public sealed partial class BranchManagerForm
         private int _fittedValueWidth;
 
         private bool _selected;
+        private readonly bool _selectable;
 
-        public StatTile(string caption)
+        public StatTile(string caption, bool selectable = true)
         {
+            _selectable = selectable;
             Caption = caption;
-            TabStop = true;
-            Cursor = Cursors.Hand;
-            AccessibleRole = AccessibleRole.PushButton;
+            TabStop = selectable;
+            Cursor = selectable ? Cursors.Hand : Cursors.Default;
+            AccessibleRole = selectable ? AccessibleRole.PushButton : AccessibleRole.StaticText;
             AccessibleName = $"{caption} metric";
 
             SetStyle(
@@ -1111,7 +1142,7 @@ public sealed partial class BranchManagerForm
                 ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.OptimizedDoubleBuffer |
                 ControlStyles.ResizeRedraw |
-                ControlStyles.Selectable,
+                (selectable ? ControlStyles.Selectable : (ControlStyles)0),
                 true);
         }
 
@@ -1148,13 +1179,14 @@ public sealed partial class BranchManagerForm
 
         protected override void OnClick(EventArgs e)
         {
-            Selected = true;
+            if (_selectable)
+                Selected = true;
             base.OnClick(e);
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
-            if (e.KeyCode is Keys.Space or Keys.Enter)
+            if (_selectable && e.KeyCode is Keys.Space or Keys.Enter)
             {
                 Selected = true;
                 e.Handled = true;

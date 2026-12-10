@@ -35,6 +35,15 @@ namespace ThreadFlow.WinForms
             if (ApiSession.HasRole("TenantAdmin"))
                 return new TenantAdminForm();
 
+            // Payroll Officers get a payroll-only workspace; they never see HR records or pay
+            // approval, and the API checks the same role on every payroll route.
+            if (ApiSession.HasRole("PayrollOfficer"))
+                return new HumanResourcesForm(payrollWorkspace: true);
+
+            // HR Officers have their own workforce workspace, independent of login accounts.
+            if (ApiSession.HasRole("HROfficer"))
+                return new HumanResourcesForm();
+
             // Branch Managers get their own branch-scoped workspace, never the company-wide
             // Owner/Manager shell, even when the account also holds a staff role.
             if (ApiSession.HasRole("BranchManager"))

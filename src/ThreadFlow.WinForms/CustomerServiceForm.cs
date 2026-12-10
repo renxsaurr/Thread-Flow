@@ -1510,83 +1510,228 @@ public sealed partial class CustomerServiceForm : Form
             return;
         }
 
-        var rows = new BindingList<RewardRow>(rewards.Select(RewardRow.From).ToList());
-        var grid = new DataGridView();
-        StyleGrid(grid);
-        AddGridColumn(grid, nameof(RewardRow.Name), "Reward", 200, wrap: true);
-        AddGridColumn(grid, nameof(RewardRow.Cost), "Points cost", 100, format: "N0");
-        AddGridColumn(grid, nameof(RewardRow.Discount), "Discount", 100);
-        AddGridColumn(grid, nameof(RewardRow.State), "State", 90);
-        AddGridColumn(grid, nameof(RewardRow.Description), "Description", 260, wrap: true);
-        grid.Dock = DockStyle.Fill;
-        grid.DataSource = rows;
-        SizeColumnsToContent(grid);
+        const int dialogWidth = 760;
+        const int bodyHeight = 300;
+        const int rowHeight = 44;
+        const int left = Theme.DialogChrome.Pad;
+        const int bodyTop = Theme.DialogChrome.HeaderHeight + 16;
+        var innerWidth = dialogWidth - Theme.DialogChrome.Pad * 2;
+        var rows = rewards.Select(RewardRow.From).ToList();
+        var rowPanels = new List<(Guid Id, Panel Panel)>();
+        Guid? selectedRewardId = null;
+        using var toolTip = new ToolTip();
 
-        var body = new Panel { BackColor = Palette.BackgroundSecondary.Color };
-        grid.Dock = DockStyle.Fill;
-
-        var actions = new FlowLayoutPanel
+        using var dialog = new Form
         {
-            Dock = DockStyle.Bottom,
-            Height = 48,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            BackColor = Palette.BackgroundSecondary.Color,
-            Padding = new Padding(0, 6, 0, 0)
+            Text = "Rewards",
+            ClientSize = new Size(dialogWidth, 514)
         };
-        var add = MakeSecondaryButton("New reward");
-        add.Size = new Size(130, 36);
-        var edit = MakeSecondaryButton("Edit selected");
-        edit.Size = new Size(130, 36);
-        actions.Controls.AddRange([add, edit]);
+        Theme.DialogChrome.Prepare(dialog);
+        dialog.SuspendLayout();
+
+        var header = Theme.DialogChrome.CreateHeader(
+            dialog, "Rewards", "What points can be exchanged for.", dialogWidth);
+
+        var columnTitles = new[] { "Reward", "Points cost", "Discount", "State", "Description" };
+        var columnWidths = new[] { 150, 110, 112, 90, innerWidth - 462 };
+        var columnLefts = new int[columnWidths.Length];
+        for (var index = 1; index < columnWidths.Length; index++)
+            columnLefts[index] = columnLefts[index - 1] + columnWidths[index - 1];
+
+        var columnHeader = new Panel
+        {
+            BackColor = Color.White,
+            Location = new Point(left, bodyTop),
+            Size = new Size(innerWidth, 40)
+        };
+        for (var index = 0; index < columnTitles.Length; index++)
+        {
+            columnHeader.Controls.Add(new Label
+            {
+                Text = columnTitles[index],
+                Font = GridHeaderFont,
+                ForeColor = Color.Black,
+                BackColor = Color.Transparent,
+                AutoSize = false,
+                AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(12, 0, 6, 0),
+                Location = new Point(columnLefts[index], 0),
+                Size = new Size(columnWidths[index], 39)
+            });
+        }
+        columnHeader.Controls.Add(new Panel
+        {
+            BackColor = TableLineColor,
+            Location = new Point(0, 39),
+            Size = new Size(innerWidth, 1)
+        });
+
+        var rowsViewport = new Panel
+        {
+            BackColor = Color.White,
+            Location = new Point(left, bodyTop + 40),
+            Size = new Size(innerWidth, 170),
+            AutoScroll = true
+        };
 
         var hint = new Label
         {
-            Dock = DockStyle.Bottom,
-            Height = 26,
             Font = SubtitleFont,
             ForeColor = Palette.TextSecondary.Color,
             BackColor = Color.Transparent,
+            AutoSize = false,
             TextAlign = ContentAlignment.MiddleLeft,
-            Text = "Only active rewards can be redeemed. Values are set by your company."
+            Text = "Only active rewards can be redeemed. Values are set by your company.",
+            Location = new Point(left, bodyTop + 214),
+            Size = new Size(innerWidth, 24)
         };
 
-        body.Controls.Add(grid);
-        body.Controls.Add(hint);
-        body.Controls.Add(actions);
+        var add = MakeSecondaryButton("New reward");
+        add.Location = new Point(left, bodyTop + 252);
+        add.Size = new Size(130, 40);
 
-        LoyaltyRewardDto? Selected() =>
-            grid.CurrentRow?.DataBoundItem is RewardRow row ? row.Source : null;
+        var edit = MakeSecondaryButton("Edit selected");
+        edit.Location = new Point(left + 138, bodyTop + 252);
+        edit.Size = new Size(150, 40);
+        edit.Enabled = false;
+
+        var footerDivider = Theme.DialogChrome.CreateDivider(
+            dialogWidth, bodyTop + bodyHeight + 16);
+        var done = MakePrimaryButton("Done");
+        done.Location = new Point(
+            dialogWidth - Theme.DialogChrome.Pad - 110,
+            dialog.ClientSize.Height - Theme.DialogChrome.Pad - Theme.DialogChrome.ButtonHeight);
+        done.Size = new Size(110, Theme.DialogChrome.ButtonHeight);
+        done.Click += (_, _) => dialog.Close();
+
+        void SelectReward(Guid id)
+        {
+            selectedRewardId = id;
+            foreach (var rowPanel in rowPanels)
+                rowPanel.Panel.BackColor = rowPanel.Id == id
+                    ? Color.FromArgb(220, 231, 250)
+                    : Color.White;
+            edit.Enabled = true;
+        }
+
+        void RenderRows()
+        {
+            rowsViewport.SuspendLayout();
+            foreach (Control child in rowsViewport.Controls.Cast<Control>().ToArray())
+            {
+                rowsViewport.Controls.Remove(child);
+                child.Dispose();
+            }
+            rowsViewport.AutoScrollMinSize = Size.Empty;
+            rowPanels.Clear();
+            selectedRewardId = null;
+            edit.Enabled = false;
+
+            if (rows.Count == 0)
+            {
+                rowsViewport.Controls.Add(new Label
+                {
+                    Text = "No rewards yet. Choose New reward to add one.",
+                    Font = SubtitleFont,
+                    ForeColor = Palette.TextSecondary.Color,
+                    BackColor = Color.Transparent,
+                    AutoSize = false,
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Dock = DockStyle.Fill
+                });
+            }
+            else
+            {
+                rowsViewport.AutoScrollMinSize = new Size(0, rows.Count * rowHeight);
+                var rowWidth = Math.Max(1, rowsViewport.ClientSize.Width);
+                for (var rowIndex = 0; rowIndex < rows.Count; rowIndex++)
+                {
+                    var row = rows[rowIndex];
+                    var rowPanel = new Panel
+                    {
+                        BackColor = Color.White,
+                        Location = new Point(0, rowIndex * rowHeight),
+                        Size = new Size(rowWidth, rowHeight),
+                        Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                        Cursor = Cursors.Hand
+                    };
+                    rowPanel.Paint += (_, e) =>
+                    {
+                        using var pen = new Pen(TableLineColor);
+                        e.Graphics.DrawLine(pen, 0, rowPanel.Height - 1,
+                            rowPanel.Width, rowPanel.Height - 1);
+                    };
+
+                    var values = new[]
+                    {
+                        row.Name,
+                        row.Cost.ToString("N0"),
+                        row.Discount,
+                        row.State,
+                        row.Description
+                    };
+                    for (var column = 0; column < values.Length; column++)
+                    {
+                        var cell = new Label
+                        {
+                            Text = values[column],
+                            Font = GridFont,
+                            ForeColor = Palette.TextPrimary.Color,
+                            BackColor = Color.Transparent,
+                            AutoSize = false,
+                            AutoEllipsis = true,
+                            TextAlign = ContentAlignment.MiddleLeft,
+                            Padding = new Padding(12, 0, 6, 0),
+                            Location = new Point(columnLefts[column], 0),
+                            Size = new Size(columnWidths[column], rowHeight),
+                            Cursor = Cursors.Hand
+                        };
+                        toolTip.SetToolTip(cell, values[column]);
+                        cell.Click += (_, _) => SelectReward(row.Source.Id);
+                        rowPanel.Controls.Add(cell);
+                    }
+                    rowPanel.Click += (_, _) => SelectReward(row.Source.Id);
+                    rowsViewport.Controls.Add(rowPanel);
+                    rowPanels.Add((row.Source.Id, rowPanel));
+                }
+            }
+
+            rowsViewport.ResumeLayout(true);
+        }
+
+        rowsViewport.Resize += (_, _) => RenderRows();
+        RenderRows();
 
         async Task ReloadAsync()
         {
             var refreshed = await _api.GetRewardsAsync();
             rows.Clear();
-            foreach (var reward in refreshed)
-                rows.Add(RewardRow.From(reward));
-            SizeColumnsToContent(grid);
+            rows.AddRange(refreshed.Select(RewardRow.From));
+            RenderRows();
         }
 
         add.Click += (_, _) => ShowRewardEditor(null, ReloadAsync);
         edit.Click += (_, _) =>
         {
-            if (Selected() is { } selected)
-                ShowRewardEditor(selected, ReloadAsync);
-            else
+            var selected = rows.FirstOrDefault(row => row.Source.Id == selectedRewardId);
+            if (selected is null)
+            {
                 hint.Text = "Select a reward to edit.";
+                return;
+            }
+
+            ShowRewardEditor(selected.Source, ReloadAsync);
         };
 
-        using var dialog = new EditorDialog(
-            "Rewards",
-            "What points can be exchanged for.",
-            "Done",
-            body,
-            300,
-            () => Task.FromResult<string?>(null),
-            cancelText: null,
-            minimumContentHeight: 330,
-            width: 760);
-
+        dialog.Controls.AddRange(new Control[]
+        {
+            header, columnHeader, rowsViewport, hint, add, edit, footerDivider, done
+        });
+        dialog.AutoScaleDimensions = new SizeF(96F, 96F);
+        dialog.AutoScaleMode = AutoScaleMode.Dpi;
+        dialog.ResumeLayout(false);
+        dialog.PerformLayout();
         dialog.ShowDialog(this);
         await LoadSelectedLoyaltyAsync();
     }

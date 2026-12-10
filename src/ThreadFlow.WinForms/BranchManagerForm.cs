@@ -82,9 +82,11 @@ public sealed partial class BranchManagerForm : Form
     private enum WorkspacePage
     {
         Overview,
+        Attendance,
         Operations,
         SaleApprovals,
-        Performance
+        Performance,
+        InventoryReports
     }
 
     private enum NavIcon
@@ -93,6 +95,8 @@ public sealed partial class BranchManagerForm : Form
         Requests,
         Approvals,
         Performance,
+        Inventory,
+        Calendar,
         LogOut
     }
 
@@ -127,15 +131,18 @@ public sealed partial class BranchManagerForm : Form
     private readonly Panel _operationsPage = new();
     private readonly Panel _approvalsPage = new();
     private readonly Panel _performancePage = new();
+    private readonly Panel _inventoryPage = new();
 
     private readonly Label _title = new();
     private readonly Label _subtitle = new();
     private readonly Label _statusHint = new();
 
     private readonly SidebarNavButton _navOverview = new("Overview", NavIcon.Overview);
+    private readonly SidebarNavButton _navAttendance = new("Attendance", NavIcon.Calendar);
     private readonly SidebarNavButton _navOperations = new("Order approvals", NavIcon.Requests);
     private readonly SidebarNavButton _navApprovals = new("Sale approvals", NavIcon.Approvals);
     private readonly SidebarNavButton _navPerformance = new("Branch performance", NavIcon.Performance);
+    private readonly SidebarNavButton _navInventory = new("Inventory reports", NavIcon.Inventory);
     private readonly SidebarNavButton _navLogout = new("Log out", NavIcon.LogOut);
 
     private readonly CaptionButton _captionMinimize = new(CaptionGlyph.Minimize);
@@ -196,6 +203,25 @@ public sealed partial class BranchManagerForm : Form
     private BranchPerformanceDto? _performance;
     private PerformanceMetric? _selectedPerformanceMetric;
 
+    // Branch-scoped inventory reports page.
+    private readonly InventoryReportsApiClient _inventoryReportsApi = new();
+    private readonly DateField _inventoryFrom = new();
+    private readonly DateField _inventoryTo = new();
+    private readonly RoundedButton _loadInventory = MakePrimaryButton("Load report");
+    private readonly Panel _inventoryScroll = new();
+    private readonly DataGridView _inventoryItems = new();
+    private readonly DataGridView _inventoryMovements = new();
+    private readonly Label _inventoryItemsHeading = new();
+    private readonly Label _inventoryMovementsHeading = new();
+    private readonly Label _inventoryHint = new();
+    private readonly StatTile _inventoryRecords = new("STOCK RECORDS", selectable: false);
+    private readonly StatTile _inventoryLowStock = new("LOW-STOCK ITEMS", selectable: false);
+    private readonly StatTile _inventoryOutOfStock = new("OUT OF STOCK", selectable: false);
+    private readonly StatTile _inventoryMovementCount = new("MOVEMENTS SHOWN", selectable: false);
+    private readonly List<InventoryReportItemRow> _inventoryItemRows = [];
+    private readonly List<InventoryReportMovementRow> _inventoryMovementRows = [];
+    private InventoryReportDto? _inventoryReport;
+
     private readonly string _accountEmail;
 
     // The account card that drops down from the avatar in the header.
@@ -205,6 +231,26 @@ public sealed partial class BranchManagerForm : Form
 
     private WorkspacePage _page = WorkspacePage.Overview;
     private string _branchName = "Branch";
+
+    private sealed record InventoryReportItemRow(
+        string Type,
+        string Sku,
+        string Item,
+        string Variant,
+        decimal OnHand,
+        decimal Reserved,
+        decimal ReorderLevel,
+        string Unit,
+        string Status);
+
+    private sealed record InventoryReportMovementRow(
+        DateTime Date,
+        string Movement,
+        string Item,
+        decimal Change,
+        string Unit,
+        string Reference,
+        string Notes);
 
     public BranchManagerForm()
     {
@@ -409,7 +455,10 @@ public sealed partial class BranchManagerForm : Form
         _sidebar.BackColor = SidebarBackColor;
         _sidebar.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left;
 
-        var navItems = new[] { _navOverview, _navOperations, _navApprovals, _navPerformance };
+        var navItems = new[]
+        {
+            _navOverview, _navAttendance, _navOperations, _navApprovals, _navPerformance, _navInventory
+        };
         for (var i = 0; i < navItems.Length; i++)
         {
             var item = navItems[i];
@@ -422,6 +471,11 @@ public sealed partial class BranchManagerForm : Form
         {
             ShowPage(WorkspacePage.Overview);
             await LoadOverviewAsync();
+        };
+        _navAttendance.Click += async (_, _) =>
+        {
+            ShowPage(WorkspacePage.Attendance);
+            await RefreshAttendanceAsync();
         };
         _navOperations.Click += async (_, _) =>
         {
@@ -438,6 +492,11 @@ public sealed partial class BranchManagerForm : Form
             ShowPage(WorkspacePage.Performance);
             await LoadPerformanceAsync();
         };
+        _navInventory.Click += async (_, _) =>
+        {
+            ShowPage(WorkspacePage.InventoryReports);
+            await RefreshInventoryReportAsync();
+        };
         _navLogout.Click += (_, _) => LogOut();
 
         var navDivider = new Panel
@@ -453,7 +512,8 @@ public sealed partial class BranchManagerForm : Form
         _navLogout.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
 
         _sidebar.Controls.AddRange([
-            _navOverview, _navOperations, _navApprovals, _navPerformance, navDivider, _navLogout
+            _navOverview, _navAttendance, _navOperations, _navApprovals, _navPerformance, _navInventory,
+            navDivider, _navLogout
         ]);
 
         _sidebarEdge.Location = new Point(SidebarWidth, 0);
@@ -465,10 +525,14 @@ public sealed partial class BranchManagerForm : Form
     private void BuildPages()
     {
         BuildOverviewPage();
+        BuildAttendancePage();
         BuildOperationsPage();
         BuildSaleApprovalsPage();
         BuildPerformancePage();
-        _pageHost.Controls.AddRange([_overviewPage, _operationsPage, _approvalsPage, _performancePage]);
+        BuildInventoryReportsPage();
+        _pageHost.Controls.AddRange([
+            _overviewPage, _attendancePage, _operationsPage, _approvalsPage, _performancePage, _inventoryPage
+        ]);
     }
 
     private void BuildOverviewPage()
@@ -1195,6 +1259,9 @@ public sealed partial class BranchManagerForm : Form
                 case WorkspacePage.SaleApprovals:
                     await LoadSaleApprovalsAsync();
                     break;
+                case WorkspacePage.InventoryReports:
+                    await RefreshInventoryReportAsync();
+                    break;
                 default:
                     await LoadPerformanceAsync();
                     break;
@@ -1610,6 +1677,9 @@ public sealed partial class BranchManagerForm : Form
             case WorkspacePage.Performance:
                 BindPerformanceDetails();
                 break;
+            case WorkspacePage.InventoryReports:
+                BindInventoryReportRows();
+                break;
         }
     }
 
@@ -1619,13 +1689,17 @@ public sealed partial class BranchManagerForm : Form
     {
         _page = page;
         _navOverview.Active = page == WorkspacePage.Overview;
+        _navAttendance.Active = page == WorkspacePage.Attendance;
         _navOperations.Active = page == WorkspacePage.Operations;
         _navApprovals.Active = page == WorkspacePage.SaleApprovals;
         _navPerformance.Active = page == WorkspacePage.Performance;
+        _navInventory.Active = page == WorkspacePage.InventoryReports;
         _overviewPage.Visible = page == WorkspacePage.Overview;
+        _attendancePage.Visible = page == WorkspacePage.Attendance;
         _operationsPage.Visible = page == WorkspacePage.Operations;
         _approvalsPage.Visible = page == WorkspacePage.SaleApprovals;
         _performancePage.Visible = page == WorkspacePage.Performance;
+        _inventoryPage.Visible = page == WorkspacePage.InventoryReports;
 
         switch (page)
         {
@@ -1633,6 +1707,11 @@ public sealed partial class BranchManagerForm : Form
                 _title.Text = _branchName;
                 _subtitle.Text = "Today at a glance. Select a metric.";
                 _search.PlaceholderText = "Search";
+                break;
+            case WorkspacePage.Attendance:
+                _title.Text = "Attendance";
+                _subtitle.Text = $"Daily attendance for {_branchName} only.";
+                _search.PlaceholderText = "Search attendance";
                 break;
             case WorkspacePage.Operations:
                 _title.Text = "Order approvals";
@@ -1643,6 +1722,11 @@ public sealed partial class BranchManagerForm : Form
                 _title.Text = "Sale approvals";
                 _subtitle.Text = "Void, refund and discount requests.";
                 _search.PlaceholderText = "Search sale approvals";
+                break;
+            case WorkspacePage.InventoryReports:
+                _title.Text = "Inventory reports";
+                _subtitle.Text = $"Stock levels and movements for {_branchName} only.";
+                _search.PlaceholderText = "Search inventory reports";
                 break;
             default:
                 _title.Text = "Branch performance";

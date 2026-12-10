@@ -295,14 +295,11 @@ internal static class DialogChrome
         if (veil.Bounds != page.Bounds)
             veil.Bounds = page.Bounds;
 
-        // Already dimming: leave it exactly where it is.
-        if (veil.Visible)
-            return;
+        if (!veil.Visible)
+            veil.Show(page);
 
-        veil.Show(page);
-
-        // A veil coming back from hidden sits above the page's other windows; tuck it directly
-        // behind the card so a popup that is already open is never dimmed itself.
+        // The first Load event can show the veil before the modal window becomes visible. Always
+        // reassert its z-order on Shown/Activated so it stays between the owner and the card.
         if (dialog.IsHandleCreated && dialog.Visible)
             SetWindowPos(veil.Handle, dialog.Handle, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
     }

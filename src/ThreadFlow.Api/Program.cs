@@ -7,6 +7,7 @@ using System.Text;
 using ThreadFlow.Infrastructure.data.Master;
 using ThreadFlow.Infrastructure.data.Tenant;
 using ThreadFlow.Api.Modules.CustomerServiceAndLoyalty;
+using ThreadFlow.Api.Modules.HumanResources;
 using System.Text.Json.Serialization;
 using ThreadFlow.Api.Modules.Sales;
 using ThreadFlow.Api.Modules.ManagementApprovalsReporting;
@@ -139,6 +140,9 @@ builder.Services.AddScoped<CrmInsightsService>();
 builder.Services.AddScoped<PromotionService>();
 builder.Services.AddScoped<RetentionActionService>();
 builder.Services.AddScoped<GetSalesCatalog>();
+builder.Services.AddScoped<EmployeeDirectoryService>();
+builder.Services.AddScoped<ThreadFlow.Api.Modules.Payroll.AttendanceService>();
+builder.Services.AddScoped<ThreadFlow.Api.Modules.Payroll.PayrollService>();
 builder.Services.AddScoped<ITenantDatabaseProvisioner, TenantDatabaseProvisioner>();
 
 var app = builder.Build();

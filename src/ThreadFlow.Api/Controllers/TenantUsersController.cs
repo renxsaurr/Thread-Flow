@@ -381,7 +381,7 @@ public sealed class TenantUsersController(
         {
             return branchId is null
                 ? (null, null)
-                : (null, "Tenant Owner/Manager accounts are company-wide and do not have a branch assignment.");
+                : (null, "This role is company-wide and does not have a branch assignment.");
         }
 
         if (branchId is not Guid selectedBranchId)

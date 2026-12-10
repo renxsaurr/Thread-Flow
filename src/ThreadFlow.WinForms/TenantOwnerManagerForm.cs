@@ -82,6 +82,7 @@ public sealed partial class TenantOwnerManagerForm : Form
     private readonly bool _canUseSales;
     private readonly bool _canUseCustomerService;
     private readonly bool _canViewReports;
+    private readonly bool _canViewInventoryReports;
     private readonly bool _canManageBranches;
     private readonly string _accountRoleLabel;
     private readonly string _signedInSummary;
@@ -132,9 +133,12 @@ public sealed partial class TenantOwnerManagerForm : Form
     private readonly SidebarNavButton _navInteractions = new("Customer Interactions", NavIcon.Interactions);
     private readonly SidebarNavButton _navSales = new("Sales", NavIcon.Sales);
     private readonly SidebarNavButton _navPerformance = new("Business Performance", NavIcon.Performance);
+    private readonly SidebarNavButton _navInventoryReports = new("Inventory reports", NavIcon.Inventory);
     private readonly SidebarNavButton _navInsights = new("Insights & graphs", NavIcon.Insights);
     private readonly SidebarNavButton _navRetention = new("Retention", NavIcon.Retention);
     private readonly SidebarNavButton _navBranches = new("Manage Branches", NavIcon.Branches);
+    private readonly SidebarNavButton _navAttendance = new("Attendance", NavIcon.Calendar);
+    private readonly SidebarNavButton _navPayroll = new("Payroll", NavIcon.Wallet);
     private readonly SidebarNavButton _navLogout = new("Log out", NavIcon.LogOut);
     private readonly HeaderSearchBox _search = new("Search branches");
     private readonly CaptionButton _captionMinimize = new(CaptionGlyph.Minimize);
@@ -172,9 +176,12 @@ public sealed partial class TenantOwnerManagerForm : Form
         Interactions,
         Sales,
         Performance,
+        Inventory,
         Insights,
         Retention,
         Branches,
+        Calendar,
+        Wallet,
         LogOut
     }
 
@@ -186,9 +193,12 @@ public sealed partial class TenantOwnerManagerForm : Form
         Promotions,
         Interactions,
         Performance,
+        InventoryReports,
         Insights,
         Retention,
-        Branches
+        Branches,
+        Attendance,
+        Payroll
     }
 
     private sealed record BranchGridRow(Guid Id, string Code, string Name, string Status, string Manager);
@@ -215,6 +225,9 @@ public sealed partial class TenantOwnerManagerForm : Form
         _canUseSales = ApiSession.HasRole("SalesClerk");
         _canUseCustomerService = ApiSession.HasRole("CustomerServiceAgent");
         _canViewReports = _isOwnerManager || _isBranchManager;
+        _canViewInventoryReports = _isOwnerManager &&
+            (string.Equals(user.CompanySize, "Small", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(user.CompanySize, "Medium", StringComparison.OrdinalIgnoreCase));
         // Branch Managers handle operations within their assigned branch; company-level
         // branch setup (create, rename, activate/deactivate) belongs to the Owner/Manager.
         _canManageBranches = _isOwnerManager &&
@@ -274,6 +287,11 @@ public sealed partial class TenantOwnerManagerForm : Form
                 await RefreshPromotionsAsync();
                 await LoadInsightsAsync();
                 await RefreshRetentionAsync();
+                if (_canViewInventoryReports)
+                {
+                    await LoadInventoryReportBranchesAsync();
+                    await RefreshInventoryReportAsync();
+                }
             }
         };
     }
@@ -321,6 +339,8 @@ public sealed partial class TenantOwnerManagerForm : Form
             BuildPromotionsPage(contentWidth);
             BuildInsightsPage(contentWidth);
             BuildRetentionPage(contentWidth);
+            if (_canViewInventoryReports)
+                BuildInventoryReportsPage(contentWidth);
         }
 
         if (_canUseCustomerService)
@@ -332,12 +352,20 @@ public sealed partial class TenantOwnerManagerForm : Form
         if (_canManageBranches)
             BuildBranchesPage(contentWidth);
 
+        if (_isOwnerManager)
+        {
+            BuildAttendanceReviewPage(contentWidth);
+            BuildPayrollReviewPage(contentWidth);
+        }
+
         _content.Controls.AddRange([
             _sidebar, _sidebarEdge, _title, _subtitle, headerDivider,
             .. _homePageControls, .. _overviewPageControls, .. _approvalsPageControls,
             .. _promotionsPageControls, .. _interactionsPageControls,
             .. _performancePageControls, .. _insightsPageControls,
-            .. _retentionPageControls, .. _branchesPageControls
+            .. _retentionPageControls, .. _branchesPageControls,
+            .. _inventoryReportsPageControls,
+            .. _attendanceReviewPageControls, .. _payrollReviewPageControls
         ]);
 
         // The first module this account can use is the page that opens first.
@@ -365,7 +393,10 @@ public sealed partial class TenantOwnerManagerForm : Form
         _navPerformance.Active = view == WorkspaceView.Performance;
         _navInsights.Active = view == WorkspaceView.Insights;
         _navRetention.Active = view == WorkspaceView.Retention;
+        _navInventoryReports.Active = view == WorkspaceView.InventoryReports;
         _navBranches.Active = view == WorkspaceView.Branches;
+        _navAttendance.Active = view == WorkspaceView.Attendance;
+        _navPayroll.Active = view == WorkspaceView.Payroll;
 
         switch (view)
         {
@@ -403,9 +434,25 @@ public sealed partial class TenantOwnerManagerForm : Form
                     ? "View sales for your assigned branch over the dates you choose."
                     : "Sales for your whole company over the dates you choose.";
                 break;
+            case WorkspaceView.InventoryReports:
+                _title.Text = "Inventory reports";
+                _subtitle.Text = _canManageBranches
+                    ? "Review stock levels and movements across your branches."
+                    : "Review stock levels and movements for your company.";
+                break;
             case WorkspaceView.Branches:
                 _title.Text = "Manage branches";
                 _subtitle.Text = "Company locations. Deactivated branches stay in sales history.";
+                break;
+            case WorkspaceView.Attendance:
+                _title.Text = "Attendance & timesheets";
+                _subtitle.Text = _canManageBranches
+                    ? "Company-wide attendance across every branch. HR reviews and locks entries."
+                    : "Company-wide attendance. HR reviews and locks entries.";
+                break;
+            case WorkspaceView.Payroll:
+                _title.Text = "Payroll";
+                _subtitle.Text = "Review totals, branch split and employee lines, then approve or return.";
                 break;
             default:
                 _title.Text = "Workspace";
@@ -426,6 +473,9 @@ public sealed partial class TenantOwnerManagerForm : Form
             SetInsightsMode(_insightsMode);
         SetPageVisible(_retentionPageControls, view == WorkspaceView.Retention);
         SetPageVisible(_branchesPageControls, view == WorkspaceView.Branches);
+        SetPageVisible(_inventoryReportsPageControls, view == WorkspaceView.InventoryReports);
+        SetPageVisible(_attendanceReviewPageControls, view == WorkspaceView.Attendance);
+        SetPageVisible(_payrollReviewPageControls, view == WorkspaceView.Payroll);
     }
 
     private void BuildTopBar()
@@ -548,6 +598,11 @@ public sealed partial class TenantOwnerManagerForm : Form
         _navInteractions.Click += (_, _) => ShowView(WorkspaceView.Interactions);
         _navSales.Click += (_, _) => OpenSales(); // Sales is its own window, so it never becomes the active page.
         _navPerformance.Click += (_, _) => ShowView(WorkspaceView.Performance);
+        _navInventoryReports.Click += async (_, _) =>
+        {
+            ShowView(WorkspaceView.InventoryReports);
+            await RefreshInventoryReportAsync();
+        };
         _navInsights.Click += (_, _) => ShowView(WorkspaceView.Insights);
         _navRetention.Click += async (_, _) =>
         {
@@ -555,6 +610,16 @@ public sealed partial class TenantOwnerManagerForm : Form
             await RefreshRetentionAsync();
         };
         _navBranches.Click += (_, _) => ShowView(WorkspaceView.Branches);
+        _navAttendance.Click += async (_, _) =>
+        {
+            ShowView(WorkspaceView.Attendance);
+            await RefreshOwnerAttendanceAsync();
+        };
+        _navPayroll.Click += async (_, _) =>
+        {
+            ShowView(WorkspaceView.Payroll);
+            await RefreshOwnerPayrollAsync();
+        };
         _navLogout.Click += (_, _) => LogOut();
 
         // Only the modules this account's roles allow, in workflow order. The Owner/Manager gets
@@ -575,8 +640,12 @@ public sealed partial class TenantOwnerManagerForm : Form
             navItems.Add(_navPerformance);
         if (_isOwnerManager)
         {
+            if (_canViewInventoryReports)
+                navItems.Add(_navInventoryReports);
             navItems.Add(_navInsights);
             navItems.Add(_navRetention);
+            navItems.Add(_navAttendance);
+            navItems.Add(_navPayroll);
         }
 
         if (_canManageBranches)
@@ -907,7 +976,8 @@ public sealed partial class TenantOwnerManagerForm : Form
     {
         WorkspaceView.Branches => _canManageBranches,
         WorkspaceView.Overview or WorkspaceView.Approvals or WorkspaceView.Promotions or
-            WorkspaceView.Performance or WorkspaceView.Insights or WorkspaceView.Retention =>
+            WorkspaceView.Performance or WorkspaceView.Insights or WorkspaceView.Retention or
+            WorkspaceView.InventoryReports =>
             _isOwnerManager,
         _ => false
     };
@@ -926,6 +996,7 @@ public sealed partial class TenantOwnerManagerForm : Form
             WorkspaceView.Performance => "Search business performance",
             WorkspaceView.Insights => "Search insights and charts",
             WorkspaceView.Retention => "Search retention actions",
+            WorkspaceView.InventoryReports => "Search inventory reports",
             _ => "Search branches"
         };
         _search.SetSearchText(_workspaceSearches.GetValueOrDefault(view, string.Empty));
@@ -954,6 +1025,9 @@ public sealed partial class TenantOwnerManagerForm : Form
                     break;
                 case WorkspaceView.Retention:
                     BindRetentionRows();
+                    break;
+                case WorkspaceView.InventoryReports:
+                    BindInventoryReportRows();
                     break;
             }
         }
@@ -1971,6 +2045,20 @@ public sealed partial class TenantOwnerManagerForm : Form
                         break;
                     }
 
+                case NavIcon.Inventory:
+                    {
+                        // A storage box with two visible shelves.
+                        var left = bounds.X + 2f * scale;
+                        var top = bounds.Y + 2f * scale;
+                        var right = bounds.Right - 2f * scale;
+                        var bottom = bounds.Bottom - 2f * scale;
+                        var middleY = top + (bottom - top) * 0.52f;
+                        g.DrawRectangle(pen, left, top, right - left, bottom - top);
+                        g.DrawLine(pen, left, middleY, right, middleY);
+                        g.DrawLine(pen, left + (right - left) * 0.5f, top, left + (right - left) * 0.5f, middleY);
+                        break;
+                    }
+
                 case NavIcon.Branches:
                     {
                         // A small shop: an awning over a body with a door.
@@ -2081,6 +2169,37 @@ public sealed partial class TenantOwnerManagerForm : Form
                             new PointF(bounds.X + 10f * scale, baseline - 4.5f * scale),
                             new PointF(bounds.Right - 2f * scale, bounds.Y + 3f * scale)
                         ]);
+                        break;
+                    }
+
+                case NavIcon.Calendar:
+                    {
+                        // A timesheet: calendar frame with hangers and a short row mark.
+                        var u = bounds.Width / 18f;
+                        var x0 = bounds.X;
+                        var y0 = bounds.Y;
+                        g.DrawRectangle(pen, x0 + 2f * u, y0 + 3.5f * u, 14f * u, 12.5f * u);
+                        g.DrawLine(pen, x0 + 2f * u, y0 + 8f * u, x0 + 16f * u, y0 + 8f * u);
+                        g.DrawLine(pen, x0 + 6f * u, y0 + 1.5f * u, x0 + 6f * u, y0 + 5f * u);
+                        g.DrawLine(pen, x0 + 12f * u, y0 + 1.5f * u, x0 + 12f * u, y0 + 5f * u);
+                        g.DrawLine(pen, x0 + 5.5f * u, y0 + 12f * u, x0 + 8.5f * u, y0 + 12f * u);
+                        break;
+                    }
+
+                case NavIcon.Wallet:
+                    {
+                        // A pay wallet: body, folded flap and clasp.
+                        var u = bounds.Width / 18f;
+                        var x0 = bounds.X;
+                        var y0 = bounds.Y;
+                        g.DrawRectangle(pen, x0 + 2f * u, y0 + 4.5f * u, 14f * u, 10f * u);
+                        g.DrawLines(pen, [
+                            new PointF(x0 + 2f * u, y0 + 6.5f * u),
+                            new PointF(x0 + 4.5f * u, y0 + 2.5f * u),
+                            new PointF(x0 + 12.5f * u, y0 + 2.5f * u),
+                            new PointF(x0 + 14f * u, y0 + 4.5f * u)
+                        ]);
+                        g.DrawEllipse(pen, x0 + 11.5f * u, y0 + 8.5f * u, 2.2f * u, 2.2f * u);
                         break;
                     }
 
@@ -3378,13 +3497,15 @@ public sealed partial class TenantOwnerManagerForm : Form
         private string _value = "-";
         private string? _detail;
         private bool _selected;
+        private readonly bool _selectable;
 
-        public StatTile(string caption)
+        public StatTile(string caption, bool selectable = true)
         {
+            _selectable = selectable;
             Caption = caption;
-            TabStop = true;
-            Cursor = Cursors.Hand;
-            AccessibleRole = AccessibleRole.PushButton;
+            TabStop = selectable;
+            Cursor = selectable ? Cursors.Hand : Cursors.Default;
+            AccessibleRole = selectable ? AccessibleRole.PushButton : AccessibleRole.StaticText;
             AccessibleName = $"{caption} metric";
 
             SetStyle(
@@ -3392,7 +3513,7 @@ public sealed partial class TenantOwnerManagerForm : Form
                 ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.OptimizedDoubleBuffer |
                 ControlStyles.ResizeRedraw |
-                ControlStyles.Selectable,
+                (selectable ? ControlStyles.Selectable : (ControlStyles)0),
                 true);
         }
 
@@ -3418,13 +3539,14 @@ public sealed partial class TenantOwnerManagerForm : Form
 
         protected override void OnClick(EventArgs e)
         {
-            Selected = true;
+            if (_selectable)
+                Selected = true;
             base.OnClick(e);
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
-            if (e.KeyCode is Keys.Space or Keys.Enter)
+            if (_selectable && e.KeyCode is Keys.Space or Keys.Enter)
             {
                 Selected = true;
                 e.Handled = true;

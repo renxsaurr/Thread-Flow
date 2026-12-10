@@ -1,10 +1,12 @@
 using Microsoft.EntityFrameworkCore;
 using ThreadFlow.Domain.Modules.Approvals;
 using ThreadFlow.Domain.Modules.Crm;
+using ThreadFlow.Domain.Modules.HumanResources;
 using ThreadFlow.Domain.Modules.Management;
 using ThreadFlow.Domain.Modules.Sales;
 using ThreadFlow.Domain.Modules.Inventory;
 using ThreadFlow.Domain.Modules.Manufacturing;
+using ThreadFlow.Domain.Modules.Payroll;
 
 namespace ThreadFlow.Infrastructure.data.Tenant;
 
@@ -55,6 +57,19 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
     public DbSet<RetentionAction> RetentionActions => Set<RetentionAction>();
     public DbSet<RetentionActionCustomer> RetentionActionCustomers => Set<RetentionActionCustomer>();
     public DbSet<RetentionActionEvent> RetentionActionEvents => Set<RetentionActionEvent>();
+    public DbSet<Employee> Employees => Set<Employee>();
+    public DbSet<EmployeeAuditEvent> EmployeeAuditEvents => Set<EmployeeAuditEvent>();
+    public DbSet<AttendanceRecord> AttendanceRecords => Set<AttendanceRecord>();
+    public DbSet<AttendanceCorrection> AttendanceCorrections => Set<AttendanceCorrection>();
+    public DbSet<AttendanceAuditEvent> AttendanceAuditEvents => Set<AttendanceAuditEvent>();
+    public DbSet<PayrollSettings> PayrollSettings => Set<PayrollSettings>();
+    public DbSet<PayComponent> PayComponents => Set<PayComponent>();
+    public DbSet<PayComponentRate> PayComponentRates => Set<PayComponentRate>();
+    public DbSet<EmployeeCompensationHistory> EmployeeCompensationHistories => Set<EmployeeCompensationHistory>();
+    public DbSet<PayrollRun> PayrollRuns => Set<PayrollRun>();
+    public DbSet<PayrollRunEmployee> PayrollRunEmployees => Set<PayrollRunEmployee>();
+    public DbSet<PayrollRunItem> PayrollRunItems => Set<PayrollRunItem>();
+    public DbSet<PayrollRunEvent> PayrollRunEvents => Set<PayrollRunEvent>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -676,6 +691,245 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
             entity.Property(x => x.ToStatus).HasMaxLength(24);
             entity.Property(x => x.Note).HasMaxLength(1000);
             entity.HasIndex(x => new { x.RetentionActionId, x.OccurredAtUtc });
+        });
+
+        modelBuilder.Entity<Employee>(entity =>
+        {
+            entity.ToTable("Employees");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.EmployeeNumber).HasMaxLength(32).IsRequired();
+            // A staff number identifies one person inside the company, even after they leave.
+            entity.HasIndex(x => x.EmployeeNumber).IsUnique();
+            entity.Property(x => x.FirstName).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.LastName).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.Email).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.Phone).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Address).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.Department).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.JobTitle).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.EmploymentType).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.HireDate).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.EndDate);
+            entity.Property(x => x.PayBasis).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.PayRate).HasPrecision(18, 2);
+            entity.Property(x => x.Notes).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.CreatedAtUtc).IsRequired();
+            entity.Property(x => x.UpdatedAtUtc).IsRequired();
+            entity.HasIndex(x => new { x.LastName, x.FirstName });
+            entity.HasIndex(x => new { x.BranchId, x.Status });
+            entity.HasIndex(x => x.Department);
+            // A branch can be removed without erasing someone's employment history.
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<EmployeeAuditEvent>(entity =>
+        {
+            entity.ToTable("EmployeeAuditEvents");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.EventType).HasMaxLength(32).IsRequired();
+            // Summaries name the fields that changed, never contact details or pay values.
+            entity.Property(x => x.Summary).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.Actor).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.OccurredAtUtc).IsRequired();
+            entity.HasIndex(x => new { x.EmployeeId, x.OccurredAtUtc });
+            // Employees are archived, never deleted, so the trail always points at a live row;
+            // the cascade only matters if a tenant database is ever rebuilt.
+            entity.HasOne<Employee>().WithMany().HasForeignKey(x => x.EmployeeId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AttendanceRecord>(entity =>
+        {
+            entity.ToTable("AttendanceRecords");
+            entity.HasKey(x => x.Id);
+            // One entry per person per work date; a second one is refused by the service and
+            // by this index, so two recorders cannot double-count a day.
+            entity.HasIndex(x => new { x.EmployeeId, x.WorkDate }).IsUnique();
+            entity.Property(x => x.AttendanceType).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.OvertimeHours).HasPrecision(9, 2);
+            entity.Property(x => x.Notes).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.SubmittedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.ReviewedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.ReviewNote).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.LockedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.UpdatedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.RowVersion).IsRowVersion();
+            entity.HasIndex(x => new { x.BranchId, x.WorkDate, x.Status });
+            entity.HasIndex(x => new { x.Status, x.WorkDate });
+            entity.HasOne<Employee>().WithMany().HasForeignKey(x => x.EmployeeId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<AttendanceCorrection>(entity =>
+        {
+            entity.ToTable("AttendanceCorrections");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.AttendanceType).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.OvertimeHours).HasPrecision(9, 2);
+            entity.Property(x => x.Notes).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.Reason).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.RequestedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.DecidedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.DecisionNote).HasMaxLength(1000).IsRequired();
+            entity.HasIndex(x => new { x.AttendanceId, x.Status });
+            entity.HasOne<AttendanceRecord>().WithMany().HasForeignKey(x => x.AttendanceId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AttendanceAuditEvent>(entity =>
+        {
+            entity.ToTable("AttendanceAuditEvents");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.EventType).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Summary).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.Actor).HasMaxLength(254).IsRequired();
+            entity.HasIndex(x => new { x.AttendanceId, x.OccurredAtUtc });
+            entity.HasOne<AttendanceRecord>().WithMany().HasForeignKey(x => x.AttendanceId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PayrollSettings>(entity =>
+        {
+            entity.ToTable("PayrollSettings");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.PayFrequency).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.PolicyNote).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.UpdatedBy).HasMaxLength(254).IsRequired();
+        });
+
+        modelBuilder.Entity<PayComponent>(entity =>
+        {
+            entity.ToTable("PayComponents");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Code).HasMaxLength(32).IsRequired();
+            entity.HasIndex(x => x.Code).IsUnique();
+            entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.Kind).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.LegalReference).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.Notes).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(254).IsRequired();
+        });
+
+        modelBuilder.Entity<PayComponentRate>(entity =>
+        {
+            entity.ToTable("PayComponentRates");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.CalculationType).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Rate).HasPrecision(18, 4);
+            entity.Property(x => x.BasisNote).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.RuleVersion).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(254).IsRequired();
+            entity.HasIndex(x => new { x.ComponentId, x.EffectiveFrom, x.EffectiveTo });
+            entity.HasOne<PayComponent>().WithMany().HasForeignKey(x => x.ComponentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<EmployeeCompensationHistory>(entity =>
+        {
+            entity.ToTable("EmployeeCompensationHistories");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.PayBasis).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.PayRate).HasPrecision(18, 2);
+            entity.Property(x => x.Note).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(254).IsRequired();
+            entity.HasIndex(x => new { x.EmployeeId, x.EffectiveFrom });
+            entity.HasOne<Employee>().WithMany().HasForeignKey(x => x.EmployeeId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PayrollRun>(entity =>
+        {
+            entity.ToTable("PayrollRuns");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Number).HasMaxLength(40).IsRequired();
+            entity.HasIndex(x => x.Number).IsUnique();
+            entity.Property(x => x.Scope).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.GrossTotal).HasPrecision(18, 2);
+            entity.Property(x => x.DeductionTotal).HasPrecision(18, 2);
+            entity.Property(x => x.EmployerContributionTotal).HasPrecision(18, 2);
+            entity.Property(x => x.NetTotal).HasPrecision(18, 2);
+            entity.Property(x => x.PolicySnapshot).HasMaxLength(4000).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.SubmittedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.DecidedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.DecisionNote).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.PaymentMethod).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.PaymentReference).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.PaidBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.ClosedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.AdjustmentNote).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.RowVersion).IsRowVersion();
+            entity.HasIndex(x => new { x.Status, x.PeriodEnd });
+            entity.HasIndex(x => new { x.BranchId, x.PeriodStart });
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<PayrollRunEmployee>(entity =>
+        {
+            entity.ToTable("PayrollRunEmployees");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.EmployeeNumber).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.EmployeeName).HasMaxLength(160).IsRequired();
+            entity.Property(x => x.JobTitle).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.BranchName).HasMaxLength(160).IsRequired();
+            entity.Property(x => x.PayBasis).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.PayRate).HasPrecision(18, 2);
+            entity.Property(x => x.CompensationSource).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.HoursWorked).HasPrecision(9, 2);
+            entity.Property(x => x.OvertimeHours).HasPrecision(9, 2);
+            entity.Property(x => x.BasicPay).HasPrecision(18, 2);
+            entity.Property(x => x.OvertimePay).HasPrecision(18, 2);
+            entity.Property(x => x.OtherEarnings).HasPrecision(18, 2);
+            entity.Property(x => x.AbsenceAdjustment).HasPrecision(18, 2);
+            entity.Property(x => x.GrossPay).HasPrecision(18, 2);
+            entity.Property(x => x.Deductions).HasPrecision(18, 2);
+            entity.Property(x => x.EmployerContributions).HasPrecision(18, 2);
+            entity.Property(x => x.NetPay).HasPrecision(18, 2);
+            entity.Property(x => x.Status).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Notes).HasMaxLength(2000).IsRequired();
+            entity.HasIndex(x => new { x.RunId, x.EmployeeId }).IsUnique();
+            entity.HasOne<PayrollRun>().WithMany().HasForeignKey(x => x.RunId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PayrollRunItem>(entity =>
+        {
+            entity.ToTable("PayrollRunItems");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Code).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.Kind).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.CalculationType).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Rate).HasPrecision(18, 4);
+            entity.Property(x => x.BasisNote).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.RuleVersion).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.Amount).HasPrecision(18, 2);
+            entity.Property(x => x.Note).HasMaxLength(500).IsRequired();
+            entity.HasIndex(x => x.RunEmployeeId);
+            entity.HasOne<PayrollRunEmployee>().WithMany().HasForeignKey(x => x.RunEmployeeId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PayrollRunEvent>(entity =>
+        {
+            entity.ToTable("PayrollRunEvents");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.EventType).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Summary).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.Note).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.Actor).HasMaxLength(254).IsRequired();
+            entity.HasIndex(x => new { x.RunId, x.OccurredAtUtc });
+            entity.HasOne<PayrollRun>().WithMany().HasForeignKey(x => x.RunId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<ProductionOrderRequirement>(entity =>

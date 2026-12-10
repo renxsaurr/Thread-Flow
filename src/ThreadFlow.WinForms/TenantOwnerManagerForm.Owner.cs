@@ -120,6 +120,205 @@ public sealed partial class TenantOwnerManagerForm
     private List<RetentionCustomerDto> _retentionCustomers = [];
     private Control[] _retentionPageControls = [];
 
+    // Inventory reports page.
+    private readonly InventoryReportsApiClient _inventoryReportsApi = new();
+    private readonly DateField _inventoryFrom = new();
+    private readonly DateField _inventoryTo = new();
+    private readonly ComboBox _inventoryBranch = new SelectBox();
+    private readonly RoundedButton _loadInventoryReport = MakePrimaryButton("Load report");
+    private readonly StatTile _inventoryStockLines = new("Stock records", selectable: false);
+    private readonly StatTile _inventoryLowStock = new("Low-stock items", selectable: false);
+    private readonly StatTile _inventoryOutOfStock = new("Out of stock", selectable: false);
+    private readonly StatTile _inventoryMovementCount = new("Movements shown", selectable: false);
+    private readonly DataGridView _inventoryItemsGrid = new();
+    private readonly DataGridView _inventoryMovementsGrid = new();
+    private readonly Label _inventoryItemsHeading = new();
+    private readonly Label _inventoryMovementsHeading = new();
+    private readonly Label _inventoryReportStatus = new();
+    private readonly Panel _inventoryReportsScroll = new();
+    private readonly Panel _inventoryReportsFooterDivider = new();
+    private InventoryReportDto? _inventoryReport;
+    private Control[] _inventoryReportsPageControls = [];
+
+    private sealed record InventoryItemGridRow(
+        string Branch,
+        string Type,
+        string Sku,
+        string Item,
+        string Variant,
+        decimal OnHand,
+        decimal Reserved,
+        decimal ReorderLevel,
+        string Unit,
+        string Status);
+
+    private sealed record InventoryMovementGridRow(
+        DateTime Date,
+        string Type,
+        string Branch,
+        string Destination,
+        string Item,
+        decimal Change,
+        string Unit,
+        string Reference,
+        string Notes);
+
+    private void BuildInventoryReportsPage(int contentWidth)
+    {
+        const int filterHeight = 68;
+        const int kpiHeight = 96;
+        const int columnGap = 12;
+        var hasBranchFilter = _canManageBranches;
+        var controls = new List<Control> { _inventoryReportsScroll };
+
+        _inventoryFrom.Value = DateTime.Today.AddDays(-29);
+        _inventoryTo.Value = DateTime.Today;
+        _inventoryBranch.Items.Add(new OwnerBranchOption(null, "All branches"));
+        _inventoryBranch.SelectedIndex = 0;
+
+        var filters = new TableLayoutPanel
+        {
+            Location = new Point(ContentLeft, HeaderHeight),
+            Size = new Size(contentWidth, filterHeight),
+            RowCount = 2,
+            BackColor = Palette.BackgroundSecondary.Color,
+            Padding = Padding.Empty,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+        };
+        ConfigureEqualColumnsWithGaps(filters, hasBranchFilter ? 4 : 3, columnGap);
+        filters.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+        filters.RowStyles.Add(new RowStyle(SizeType.Absolute, ButtonHeight + 2));
+        AddFilterCell(filters, 0, "From date", _inventoryFrom, 0);
+        AddFilterCell(filters, 2, "To date", _inventoryTo, 0);
+        if (hasBranchFilter)
+            AddFilterCell(filters, 4, "Branch", _inventoryBranch, 0);
+
+        _inventoryBranch.SelectedIndexChanged += (_, _) =>
+        {
+            _inventoryReport = null;
+            BindInventoryReportRows();
+            _inventoryReportStatus.Text = "Branch changed · load the report to apply it.";
+        };
+
+        _loadInventoryReport.Dock = DockStyle.Fill;
+        _loadInventoryReport.Margin = Padding.Empty;
+        _loadInventoryReport.Click += async (_, _) => await RefreshInventoryReportAsync();
+        filters.Controls.Add(_loadInventoryReport, hasBranchFilter ? 6 : 4, 1);
+        controls.Add(filters);
+
+        var kpis = new TableLayoutPanel
+        {
+            Location = new Point(ContentLeft, HeaderHeight + filterHeight + 14),
+            Size = new Size(contentWidth, kpiHeight),
+            ColumnCount = 4,
+            RowCount = 1,
+            BackColor = Palette.BackgroundSecondary.Color,
+            Padding = Padding.Empty,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+        };
+        kpis.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var tiles = new[]
+        {
+            _inventoryStockLines, _inventoryLowStock,
+            _inventoryOutOfStock, _inventoryMovementCount
+        };
+        for (var index = 0; index < tiles.Length; index++)
+        {
+            kpis.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+            tiles[index].Dock = DockStyle.Fill;
+            tiles[index].Margin = new Padding(index == 0 ? 0 : 6, 0, index == tiles.Length - 1 ? 0 : 6, 0);
+            kpis.Controls.Add(tiles[index], index, 0);
+        }
+        controls.Add(kpis);
+
+        StyleGrid(_inventoryItemsGrid);
+        if (hasBranchFilter)
+            AddGridColumn(_inventoryItemsGrid, nameof(InventoryItemGridRow.Branch), "Branch", DataGridViewAutoSizeColumnMode.Fill, 130, 105, wrap: true);
+        AddGridColumn(_inventoryItemsGrid, nameof(InventoryItemGridRow.Type), "Type", DataGridViewAutoSizeColumnMode.Fill, 80, 70);
+        AddGridColumn(_inventoryItemsGrid, nameof(InventoryItemGridRow.Sku), "SKU", DataGridViewAutoSizeColumnMode.Fill, 100, 85);
+        AddGridColumn(_inventoryItemsGrid, nameof(InventoryItemGridRow.Item), "Item", DataGridViewAutoSizeColumnMode.Fill, 180, 130, wrap: true);
+        AddGridColumn(_inventoryItemsGrid, nameof(InventoryItemGridRow.Variant), "Variant", DataGridViewAutoSizeColumnMode.Fill, 120, 90, wrap: true);
+        AddGridColumn(_inventoryItemsGrid, nameof(InventoryItemGridRow.OnHand), "On hand", DataGridViewAutoSizeColumnMode.Fill, 90, 80, format: "0.##", alignRight: true);
+        AddGridColumn(_inventoryItemsGrid, nameof(InventoryItemGridRow.Reserved), "Reserved", DataGridViewAutoSizeColumnMode.Fill, 90, 80, format: "0.##", alignRight: true);
+        AddGridColumn(_inventoryItemsGrid, nameof(InventoryItemGridRow.ReorderLevel), "Reorder level", DataGridViewAutoSizeColumnMode.Fill, 105, 90, format: "0.##", alignRight: true);
+        AddGridColumn(_inventoryItemsGrid, nameof(InventoryItemGridRow.Unit), "Unit", DataGridViewAutoSizeColumnMode.Fill, 90, 75);
+        AddGridColumn(_inventoryItemsGrid, nameof(InventoryItemGridRow.Status), "Status", DataGridViewAutoSizeColumnMode.Fill, 105, 95);
+        _inventoryItemsGrid.Dock = DockStyle.Fill;
+        _inventoryItemsGrid.DataBindingComplete += (_, _) => ClearGridSelection(_inventoryItemsGrid);
+
+        StyleGrid(_inventoryMovementsGrid);
+        AddGridColumn(_inventoryMovementsGrid, nameof(InventoryMovementGridRow.Date), "Date", DataGridViewAutoSizeColumnMode.Fill, 125, 105, format: "d MMM yyyy HH:mm");
+        AddGridColumn(_inventoryMovementsGrid, nameof(InventoryMovementGridRow.Type), "Movement", DataGridViewAutoSizeColumnMode.Fill, 130, 110, wrap: true);
+        if (hasBranchFilter)
+        {
+            AddGridColumn(_inventoryMovementsGrid, nameof(InventoryMovementGridRow.Branch), "Branch", DataGridViewAutoSizeColumnMode.Fill, 120, 100, wrap: true);
+            AddGridColumn(_inventoryMovementsGrid, nameof(InventoryMovementGridRow.Destination), "Destination", DataGridViewAutoSizeColumnMode.Fill, 120, 100, wrap: true);
+        }
+        AddGridColumn(_inventoryMovementsGrid, nameof(InventoryMovementGridRow.Item), "Item", DataGridViewAutoSizeColumnMode.Fill, 160, 120, wrap: true);
+        AddGridColumn(_inventoryMovementsGrid, nameof(InventoryMovementGridRow.Change), "Change", DataGridViewAutoSizeColumnMode.Fill, 85, 75, format: "+0.##;-0.##;0", alignRight: true);
+        AddGridColumn(_inventoryMovementsGrid, nameof(InventoryMovementGridRow.Unit), "Unit", DataGridViewAutoSizeColumnMode.Fill, 80, 70);
+        AddGridColumn(_inventoryMovementsGrid, nameof(InventoryMovementGridRow.Reference), "Reference", DataGridViewAutoSizeColumnMode.Fill, 120, 100, wrap: true);
+        AddGridColumn(_inventoryMovementsGrid, nameof(InventoryMovementGridRow.Notes), "Notes", DataGridViewAutoSizeColumnMode.Fill, 200, 150, wrap: true);
+        _inventoryMovementsGrid.Dock = DockStyle.Fill;
+        _inventoryMovementsGrid.DataBindingComplete += (_, _) => ClearGridSelection(_inventoryMovementsGrid);
+
+        foreach (var (heading, text, y) in new[]
+                 {
+                     (_inventoryItemsHeading, "INVENTORY LEVELS", filterHeight + kpiHeight + 32),
+                     (_inventoryMovementsHeading, "STOCK MOVEMENTS", filterHeight + kpiHeight + 360)
+                 })
+        {
+            heading.Text = text;
+            heading.Font = SectionFont;
+            heading.ForeColor = Palette.TextPrimary.Color;
+            heading.BackColor = Color.Transparent;
+            heading.AutoSize = false;
+            heading.TextAlign = ContentAlignment.MiddleLeft;
+            heading.Location = new Point(2, y);
+            heading.Size = new Size(contentWidth - 4, 26);
+            heading.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        }
+
+        _inventoryReportsScroll.Location = new Point(ContentLeft, HeaderHeight);
+        _inventoryReportsScroll.Size = new Size(contentWidth, FormHeight - HeaderHeight - FooterHeight);
+        _inventoryReportsScroll.BackColor = Palette.BackgroundSecondary.Color;
+        _inventoryReportsScroll.AutoScroll = true;
+        _inventoryReportsScroll.AutoScrollMargin = new Size(0, 16);
+        _inventoryReportsScroll.AutoScrollMinSize = new Size(contentWidth - 18, 800);
+        _inventoryReportsScroll.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+
+        var itemCard = new Panel
+        {
+            Location = new Point(0, filterHeight + kpiHeight + 70),
+            Size = new Size(contentWidth - 18, 240),
+            BackColor = Palette.BackgroundSecondary.Color,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+        };
+        itemCard.Controls.Add(_inventoryItemsGrid);
+        var movementCard = new Panel
+        {
+            Location = new Point(0, filterHeight + kpiHeight + 398),
+            Size = new Size(contentWidth - 18, 250),
+            BackColor = Palette.BackgroundSecondary.Color,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+        };
+        movementCard.Controls.Add(_inventoryMovementsGrid);
+        _inventoryReportsScroll.Controls.Add(itemCard);
+        _inventoryReportsScroll.Controls.Add(movementCard);
+        _inventoryReportsScroll.Controls.Add(_inventoryItemsHeading);
+        _inventoryReportsScroll.Controls.Add(_inventoryMovementsHeading);
+        _inventoryReportsFooterDivider.BackColor = BrandTints.iceBlue.Color;
+        _inventoryReportsFooterDivider.Location = new Point(ContentLeft, FormHeight - FooterHeight);
+        _inventoryReportsFooterDivider.Size = new Size(contentWidth, 1);
+        _inventoryReportsFooterDivider.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+        controls.Add(_inventoryReportsFooterDivider);
+
+        StyleHint(_inventoryReportStatus, new Point(ContentLeft + 4, FormHeight - 68), new Size(contentWidth - 8, 28));
+        _inventoryReportStatus.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+        controls.Add(_inventoryReportStatus);
+        _inventoryReportsPageControls = [.. controls];
+    }
+
     private readonly List<OwnerBranchOption> _ownerBranches = [];
 
     private sealed record OwnerBranchOption(Guid? Id, string Name)
@@ -2542,6 +2741,135 @@ public sealed partial class TenantOwnerManagerForm
             _retentionRefresh.Enabled = true;
         }
     }
+
+    private async Task LoadInventoryReportBranchesAsync()
+    {
+        if (!_isOwnerManager)
+            return;
+
+        try
+        {
+            var selectedId = (_inventoryBranch.SelectedItem as OwnerBranchOption)?.Id;
+            var branches = await _inventoryReportsApi.GetBranchesAsync();
+            _inventoryBranch.BeginUpdate();
+            try
+            {
+                _inventoryBranch.Items.Clear();
+                _inventoryBranch.Items.Add(new OwnerBranchOption(null, "All branches"));
+                foreach (var branch in branches.OrderBy(item => item.Name))
+                    _inventoryBranch.Items.Add(new OwnerBranchOption(branch.Id, branch.Name));
+                SelectOwnerBranch(_inventoryBranch, selectedId);
+            }
+            finally
+            {
+                _inventoryBranch.EndUpdate();
+            }
+        }
+        catch (HttpRequestException exception)
+        {
+            _inventoryReportStatus.Text = "Could not load inventory report branches.";
+            MessageBox.Show(exception.Message, "Inventory report request failed",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private async Task RefreshInventoryReportAsync()
+    {
+        if (!_isOwnerManager)
+            return;
+
+        _loadInventoryReport.Enabled = false;
+        _inventoryReportStatus.Text = "Loading inventory report...";
+        try
+        {
+            var from = new DateTimeOffset(_inventoryFrom.Value.Date);
+            var to = new DateTimeOffset(_inventoryTo.Value.Date.AddDays(1));
+            var branchId = _canManageBranches
+                ? (_inventoryBranch.SelectedItem as OwnerBranchOption)?.Id
+                : null;
+            _inventoryReport = await _inventoryReportsApi.GetReportAsync(from, to, branchId);
+            BindInventoryReportRows();
+
+            var scope = _inventoryReport.Branches.Count == 1
+                ? _inventoryReport.Branches[0].Name
+                : $"{_inventoryReport.Branches.Count:N0} branches";
+            _inventoryReportStatus.Text =
+                $"{_inventoryReport.Items.Count:N0} stock record(s) · {scope} · " +
+                $"{_inventoryReport.Movements.Count:N0} movement(s) from {_inventoryFrom.Value:d MMM yyyy} " +
+                $"to {_inventoryTo.Value:d MMM yyyy}.";
+        }
+        catch (HttpRequestException exception)
+        {
+            _inventoryReport = null;
+            BindInventoryReportRows();
+            _inventoryReportStatus.Text = "Could not load inventory report.";
+            MessageBox.Show(exception.Message, "Inventory report request failed",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        catch (ArgumentException)
+        {
+            _inventoryReport = null;
+            BindInventoryReportRows();
+            _inventoryReportStatus.Text = "Choose a valid date range and load the report.";
+        }
+        finally
+        {
+            _loadInventoryReport.Enabled = true;
+        }
+    }
+
+    private void BindInventoryReportRows()
+    {
+        var report = _inventoryReport;
+        var query = _workspaceSearches.GetValueOrDefault(WorkspaceView.InventoryReports, string.Empty).Trim();
+        var itemRows = report?.Items.Select(item => new InventoryItemGridRow(
+                item.BranchName,
+                item.ItemType,
+                item.Sku,
+                item.ItemName,
+                item.Variant,
+                item.QuantityOnHand,
+                item.QuantityReserved,
+                item.ReorderLevel,
+                item.UnitOfMeasure,
+                InventoryReportStatus(item.QuantityOnHand, item.ReorderLevel)))
+            .Where(row => string.IsNullOrEmpty(query) || MatchesSearch(query,
+                row.Branch, row.Type, row.Sku, row.Item, row.Variant, row.OnHand,
+                row.Reserved, row.ReorderLevel, row.Unit, row.Status))
+            .ToList() ?? [];
+
+        var movementRows = report?.Movements.Select(movement => new InventoryMovementGridRow(
+                movement.OccurredAtUtc.ToLocalTime(),
+                $"{movement.ItemType} · {movement.Type}",
+                movement.BranchName,
+                movement.DestinationBranchName ?? string.Empty,
+                movement.ItemName,
+                movement.QuantityChange,
+                movement.UnitOfMeasure,
+                movement.Reference,
+                movement.Notes))
+            .Where(row => string.IsNullOrEmpty(query) || MatchesSearch(query,
+                row.Date, row.Type, row.Branch, row.Destination, row.Item, row.Change,
+                row.Unit, row.Reference, row.Notes))
+            .ToList() ?? [];
+
+        _inventoryItemsGrid.DataSource = itemRows;
+        _inventoryMovementsGrid.DataSource = movementRows;
+        SizeColumnsToContent(_inventoryItemsGrid);
+        SizeColumnsToContent(_inventoryMovementsGrid);
+
+        _inventoryStockLines.Value = (report?.Items.Count ?? 0).ToString("N0");
+        _inventoryLowStock.Value = (report?.Items.Count(item =>
+            item.QuantityOnHand > 0 && item.ReorderLevel > 0 &&
+            item.QuantityOnHand <= item.ReorderLevel) ?? 0).ToString("N0");
+        _inventoryOutOfStock.Value = (report?.Items.Count(item => item.QuantityOnHand <= 0) ?? 0).ToString("N0");
+        _inventoryMovementCount.Value = (report?.Movements.Count ?? 0).ToString("N0");
+    }
+
+    private static string InventoryReportStatus(decimal onHand, decimal reorderLevel) =>
+        onHand <= 0 ? "Out of stock"
+        : reorderLevel > 0 && onHand <= reorderLevel ? "Low stock"
+        : "In stock";
 
     private void BindRetentionRows()
     {
