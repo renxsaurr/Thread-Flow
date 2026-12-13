@@ -74,6 +74,7 @@ internal static class PayrollUi
         grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Palette.BackgroundSecondary.Color;
         grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI Semibold", 9F);
         grid.ColumnHeadersDefaultCellStyle.Padding = new Padding(8, 0, 8, 0);
+        grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
         grid.ColumnHeadersHeight = 38;
         grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
 
@@ -124,9 +125,11 @@ internal static class PayrollUi
 internal sealed class CardField : Panel
 {
     private static readonly Pallets Palette = new();
+    private readonly Control _input;
 
     internal CardField(Control input, int height = 38)
     {
+        _input = input;
         BackColor = Palette.BackgroundSecondary.Color;
         Height = height;
         Padding = new Padding(10, 6, 10, 6);
@@ -140,6 +143,11 @@ internal sealed class CardField : Panel
             text.Multiline = false;
         }
 
+        input.GotFocus += (_, _) => Invalidate();
+        input.LostFocus += (_, _) => Invalidate();
+        if (input is DateField date)
+            date.ActiveStateChanged += (_, _) => Invalidate();
+
         Controls.Add(input);
         Size = new Size(240, height);
     }
@@ -150,7 +158,10 @@ internal sealed class CardField : Panel
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using var path = DialogChrome.RoundedRect(
             new Rectangle(0, 0, Width - 1, Height - 1), 8);
-        using var pen = new Pen(Color.FromArgb(203, 210, 222), 1f);
+        var focused = _input.ContainsFocus || _input is DateField date && date.IsActive;
+        using var pen = new Pen(
+            focused ? Palette.Primary.Color : Color.FromArgb(203, 210, 222),
+            focused ? 2f : 1f);
         e.Graphics.DrawPath(pen, path);
     }
 }
@@ -555,6 +566,7 @@ internal sealed class PayrollRunDialog : Form
     private readonly TextBox _adjustment = new() { Multiline = true, ScrollBars = ScrollBars.Vertical };
     private readonly Label _error = new();
     private readonly bool _branchEnabled;
+    private readonly bool _branchLocked;
 
     internal CreatePayrollRunDto? Result { get; private set; }
 
@@ -564,6 +576,7 @@ internal sealed class PayrollRunDialog : Form
         IReadOnlyList<PayrollRunRowDto>? closedRuns = null)
     {
         _branchEnabled = branchEnabled;
+        _branchLocked = branchEnabled && branches.Count == 1;
 
         ThreadFlowTheme.Apply(this);
         DialogChrome.Prepare(this);
@@ -580,14 +593,15 @@ internal sealed class PayrollRunDialog : Form
         _scope.Items.Add(PayrollScopeLabel("Company"));
         if (branchEnabled)
             _scope.Items.Add(PayrollScopeLabel("Branch"));
-        _scope.SelectedIndex = 0;
+        _scope.SelectedItem = _branchLocked ? PayrollScopeLabel("Branch") : PayrollScopeLabel("Company");
 
         foreach (var branch in branches)
             _branch.Items.Add(branch);
         if (_branch.Items.Count > 0)
             _branch.SelectedIndex = 0;
 
-        _branch.Enabled = false;
+        _branch.Enabled = _branchLocked;
+        _scope.Enabled = !_branchLocked;
         _scope.SelectedIndexChanged += (_, _) =>
         {
             var branchScope = _scope.SelectedItem?.ToString() == PayrollScopeLabel("Branch");
@@ -605,7 +619,7 @@ internal sealed class PayrollRunDialog : Form
         AddField("Scope", _scope, pad + columnWidth + 16, y, columnWidth);
         y += 78;
 
-        var branchCaption = PayrollUi.Caption("Branch (branch scope only)");
+        var branchCaption = PayrollUi.Caption(_branchLocked ? "Assigned branch" : "Branch (branch scope only)");
         branchCaption.Location = new Point(pad, y);
         branchCaption.Size = new Size(innerWidth, 20);
         var branchField = new CardField(_branch)
@@ -879,9 +893,9 @@ internal sealed class PayrollRunDetailsDialog : Form
         PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.EmployeeNumber), "Employee no.", 90, 80);
         PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.EmployeeName), "Employee", 150, 130);
         PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.BranchName), "Branch", 100, 90);
-        PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.PayBasis), "Basis", 80, 70);
-        PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.DaysWorked), "Days", 55, 50, "N0", alignRight: true);
-        PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.OvertimeHours), "OT hrs", 55, 50, "N2", alignRight: true);
+        PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.PayBasisLabel), "Rate basis", 130, 110);
+        PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.DaysWorked), "Days", 65, 55, "N0", alignRight: true);
+        PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.OvertimeHours), "OT hrs", 75, 65, "N2", alignRight: true);
         PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.GrossPay), "Gross", 90, 80, "C2", alignRight: true);
         PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.Deductions), "Deductions", 90, 80, "C2", alignRight: true);
         PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.NetPay), "Net pay", 90, 80, "C2", alignRight: true);
@@ -942,7 +956,7 @@ internal sealed class PayrollRunDetailsDialog : Form
         _items.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
         _notes.Location = new Point(pad, bodyTop + 486);
-        _notes.Size = new Size(innerWidth, 36);
+        _notes.Size = new Size(innerWidth, 48);
         _notes.AutoEllipsis = true;
 
         var close = new DialogButton("Close", primary: true)

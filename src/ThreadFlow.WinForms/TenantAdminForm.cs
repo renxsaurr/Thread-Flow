@@ -2808,7 +2808,8 @@ public sealed class TenantAdminForm : Form
 internal static class ThreadFlowRoleLabels
 {
     public static bool RequiresBranchAssignment(string role) => role is
-        "SalesClerk" or "CustomerServiceAgent" or "InventoryPurchasingStaff" or "Manufacturing" or "BranchManager";
+        "SalesClerk" or "CustomerServiceAgent" or "InventoryPurchasingStaff" or "Manufacturing" or
+        "HROfficer" or "PayrollOfficer" or "BranchManager";
 
     public static string Format(string role) => role switch
     {

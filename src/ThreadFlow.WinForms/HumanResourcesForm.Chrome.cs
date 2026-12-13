@@ -909,7 +909,22 @@ public sealed partial class HumanResourcesForm
                         break;
                     }
 
-                                case NavIcon.Calendar:
+                case NavIcon.Clock:
+                    {
+                        // Work schedules use a clock face, distinct from the attendance calendar.
+                        var inset = 2.5f * scale;
+                        var face = RectangleF.FromLTRB(
+                            bounds.Left + inset, bounds.Top + inset,
+                            bounds.Right - inset, bounds.Bottom - inset);
+                        var centerX = face.Left + face.Width / 2f;
+                        var centerY = face.Top + face.Height / 2f;
+                        g.DrawEllipse(pen, face);
+                        g.DrawLine(pen, centerX, centerY, centerX, face.Top + face.Height * 0.24f);
+                        g.DrawLine(pen, centerX, centerY, face.Left + face.Width * 0.73f, centerY + face.Height * 0.12f);
+                        break;
+                    }
+
+                case NavIcon.Calendar:
                     {
                         // A timesheet: calendar frame with two hangers and a short row mark.
                         var u = bounds.Width / 18f;

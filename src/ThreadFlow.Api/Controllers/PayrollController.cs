@@ -10,9 +10,8 @@ namespace ThreadFlow.Api.Controllers;
 
 /// <summary>
 /// Payroll settings, effective-dated pay and payroll runs. The Payroll Officer prepares,
-/// calculates, submits, records payment and closes; the Tenant Owner reads and approves or
-/// returns. HR Officers and Branch Managers have no route here at all, so pay rates, deductions
-/// and payslips stay out of their workspaces.
+/// calculates, finalizes, records payment and closes; the Tenant Owner has read-only reports.
+/// HR Officers and Branch Managers have no payroll routes, so rates and payslips stay out of their workspaces.
 /// </summary>
 [ApiController]
 [Authorize(Roles = ThreadFlowRoles.PayrollOfficer + "," + ThreadFlowRoles.TenantOwnerManager)]
@@ -20,11 +19,22 @@ namespace ThreadFlow.Api.Controllers;
 [Route("api/payroll")]
 public sealed class PayrollController(
     PayrollService payroll,
-    ICurrentTenantContext currentTenant) : ControllerBase
+    ICurrentTenantContext currentTenant,
+    TenantBranchAssignmentService branchAssignments) : ControllerBase
 {
     [HttpGet("context")]
-    public async Task<ActionResult<PayrollContext>> GetContext(CancellationToken cancellationToken) =>
-        Ok(await payroll.GetContextAsync(BranchEnabled(), Actor(), cancellationToken));
+    public async Task<ActionResult<PayrollContext>> GetContext(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Ok(await payroll.GetContextAsync(
+                BranchEnabled(), await ActorAsync(cancellationToken), cancellationToken));
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return Conflict(new { error = exception.Message });
+        }
+    }
 
     /// <summary>Company-wide employee list for pay setup; management is Payroll Officer only.</summary>
     [HttpGet("employees")]
@@ -32,19 +42,33 @@ public sealed class PayrollController(
         [FromQuery] string? search,
         CancellationToken cancellationToken)
     {
-        if (!Actor().IsPayroll)
+        if (!User.IsInRole(ThreadFlowRoles.PayrollOfficer))
             return Forbidden("Only a Payroll Officer can view employee pay setup.");
 
-        return Ok(await payroll.GetEmployeesAsync(search, cancellationToken));
+        try
+        {
+            return Ok(await payroll.GetEmployeesAsync(search, cancellationToken, await ActorAsync(cancellationToken)));
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return Conflict(new { error = exception.Message });
+        }
     }
 
     [HttpGet("settings")]
     public async Task<ActionResult<PayrollSettingsDto>> GetSettings(CancellationToken cancellationToken)
     {
-        if (!Actor().IsPayroll)
+        if (!User.IsInRole(ThreadFlowRoles.PayrollOfficer))
             return Forbidden("Only a Payroll Officer can view payroll settings.");
 
-        return Ok(await payroll.GetSettingsAsync(cancellationToken));
+        try
+        {
+            return Ok(await payroll.GetSettingsAsync(await ActorAsync(cancellationToken), cancellationToken));
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return Forbidden(exception.Message);
+        }
     }
 
     [HttpPut("settings")]
@@ -52,16 +76,20 @@ public sealed class PayrollController(
         [FromBody] SavePayrollSettingsCommand command,
         CancellationToken cancellationToken)
     {
-        if (!Actor().IsPayroll)
+        if (!User.IsInRole(ThreadFlowRoles.PayrollOfficer))
             return Forbidden("Only a Payroll Officer can change payroll settings.");
 
         try
         {
-            return Ok(await payroll.SaveSettingsAsync(command, Actor(), cancellationToken));
+            return Ok(await payroll.SaveSettingsAsync(command, await ActorAsync(cancellationToken), cancellationToken));
         }
         catch (ArgumentException exception)
         {
             return BadRequest(new { error = exception.Message });
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return Forbidden(exception.Message);
         }
     }
 
@@ -69,10 +97,17 @@ public sealed class PayrollController(
     public async Task<ActionResult<IReadOnlyList<PayComponentDto>>> GetComponents(
         CancellationToken cancellationToken)
     {
-        if (!Actor().IsPayroll)
+        if (!User.IsInRole(ThreadFlowRoles.PayrollOfficer))
             return Forbidden("Only a Payroll Officer can view pay rules.");
 
-        return Ok(await payroll.GetComponentsAsync(cancellationToken));
+        try
+        {
+            return Ok(await payroll.GetComponentsAsync(await ActorAsync(cancellationToken), cancellationToken));
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return Forbidden(exception.Message);
+        }
     }
 
     [HttpPost("components")]
@@ -80,17 +115,21 @@ public sealed class PayrollController(
         [FromBody] CreatePayComponentRequest request,
         CancellationToken cancellationToken)
     {
-        if (!Actor().IsPayroll)
+        if (!User.IsInRole(ThreadFlowRoles.PayrollOfficer))
             return Forbidden("Only a Payroll Officer can configure pay components.");
 
         try
         {
             return Ok(await payroll.CreateComponentAsync(
-                request.Component, request.Rate, Actor(), cancellationToken));
+                request.Component, request.Rate, await ActorAsync(cancellationToken), cancellationToken));
         }
         catch (ArgumentException exception)
         {
             return BadRequest(new { error = exception.Message });
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return Forbidden(exception.Message);
         }
     }
 
@@ -100,16 +139,20 @@ public sealed class PayrollController(
         [FromBody] AddPayComponentRateCommand command,
         CancellationToken cancellationToken)
     {
-        if (!Actor().IsPayroll)
+        if (!User.IsInRole(ThreadFlowRoles.PayrollOfficer))
             return Forbidden("Only a Payroll Officer can configure pay rules.");
 
         try
         {
-            return Ok(await payroll.AddComponentRateAsync(id, command, Actor(), cancellationToken));
+            return Ok(await payroll.AddComponentRateAsync(id, command, await ActorAsync(cancellationToken), cancellationToken));
         }
         catch (ArgumentException exception)
         {
             return BadRequest(new { error = exception.Message });
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return Forbidden(exception.Message);
         }
     }
 
@@ -118,16 +161,20 @@ public sealed class PayrollController(
         Guid employeeId,
         CancellationToken cancellationToken)
     {
-        if (!Actor().IsPayroll)
+        if (!User.IsInRole(ThreadFlowRoles.PayrollOfficer))
             return Forbidden("Only a Payroll Officer can view employee pay history.");
 
         try
         {
-            return Ok(await payroll.GetCompensationHistoryAsync(employeeId, cancellationToken));
+            return Ok(await payroll.GetCompensationHistoryAsync(employeeId, cancellationToken, await ActorAsync(cancellationToken)));
         }
         catch (ArgumentException exception)
         {
             return NotFound(new { error = exception.Message });
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return Forbidden(exception.Message);
         }
     }
 
@@ -137,25 +184,39 @@ public sealed class PayrollController(
         [FromBody] AddCompensationHistoryCommand command,
         CancellationToken cancellationToken)
     {
-        if (!Actor().IsPayroll)
+        if (!User.IsInRole(ThreadFlowRoles.PayrollOfficer))
             return Forbidden("Only a Payroll Officer can record pay changes.");
 
         try
         {
             return Ok(await payroll.AddCompensationHistoryAsync(
-                employeeId, command, Actor(), cancellationToken));
+                employeeId, command, await ActorAsync(cancellationToken), cancellationToken));
         }
         catch (ArgumentException exception)
         {
             return BadRequest(new { error = exception.Message });
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return Forbidden(exception.Message);
         }
     }
 
     [HttpGet("runs")]
     public async Task<ActionResult<IReadOnlyList<PayrollRunRow>>> GetRuns(
         [FromQuery] string? status,
-        CancellationToken cancellationToken) =>
-        Ok(await payroll.GetRunsAsync(status, cancellationToken));
+        [FromQuery] Guid? branchId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Ok(await payroll.GetRunsAsync(status, cancellationToken, await ActorAsync(cancellationToken), branchId));
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return Conflict(new { error = exception.Message });
+        }
+    }
 
     [HttpGet("runs/{id:guid}")]
     public async Task<ActionResult<PayrollRunDetail>> GetRun(
@@ -164,7 +225,7 @@ public sealed class PayrollController(
     {
         try
         {
-            var detail = await payroll.GetRunAsync(id, Actor(), cancellationToken);
+            var detail = await payroll.GetRunAsync(id, await ActorAsync(cancellationToken), cancellationToken);
             return detail is null
                 ? NotFound(new { error = "The payroll run does not exist." })
                 : Ok(detail);
@@ -183,7 +244,7 @@ public sealed class PayrollController(
     {
         try
         {
-            var payslip = await payroll.GetPayslipAsync(id, employeeId, Actor(), cancellationToken);
+            var payslip = await payroll.GetPayslipAsync(id, employeeId, await ActorAsync(cancellationToken), cancellationToken);
             return payslip is null
                 ? NotFound(new { error = "That employee is not part of this payroll run." })
                 : Ok(payslip);
@@ -202,7 +263,7 @@ public sealed class PayrollController(
         try
         {
             return Ok(await payroll.CreateRunAsync(
-                command, BranchEnabled(), Actor(), cancellationToken));
+                command, BranchEnabled(), await ActorAsync(cancellationToken), cancellationToken));
         }
         catch (UnauthorizedAccessException exception)
         {
@@ -226,7 +287,7 @@ public sealed class PayrollController(
         try
         {
             return Ok(await payroll.CalculateAsync(
-                id, BranchEnabled(), Actor(), cancellationToken));
+                id, BranchEnabled(), await ActorAsync(cancellationToken), cancellationToken));
         }
         catch (UnauthorizedAccessException exception)
         {
@@ -242,42 +303,14 @@ public sealed class PayrollController(
         }
     }
 
-    [HttpPost("runs/{id:guid}/submit")]
-    public async Task<ActionResult<PayrollRunDetail>> SubmitRun(
+    [HttpPost("runs/{id:guid}/finalize")]
+    public async Task<ActionResult<PayrollRunDetail>> FinalizeRun(
         Guid id,
         CancellationToken cancellationToken)
     {
         try
         {
-            return Ok(await payroll.SubmitRunAsync(id, Actor(), cancellationToken));
-        }
-        catch (UnauthorizedAccessException exception)
-        {
-            return Forbidden(exception.Message);
-        }
-        catch (ArgumentException exception)
-        {
-            return BadRequest(new { error = exception.Message });
-        }
-        catch (InvalidOperationException exception)
-        {
-            return Conflict(new { error = exception.Message });
-        }
-    }
-
-    [HttpPost("runs/{id:guid}/decision")]
-    public async Task<ActionResult<PayrollRunDetail>> DecideRun(
-        Guid id,
-        [FromBody] ReviewAttendanceCommand request,
-        CancellationToken cancellationToken)
-    {
-        if (!Actor().IsOwner)
-            return Forbidden("Only the Tenant Owner can approve or return a payroll run.");
-
-        try
-        {
-            return Ok(await payroll.DecideRunAsync(
-                id, request.Approve, request.Note, Actor(), cancellationToken));
+            return Ok(await payroll.SubmitRunAsync(id, await ActorAsync(cancellationToken), cancellationToken));
         }
         catch (UnauthorizedAccessException exception)
         {
@@ -301,7 +334,7 @@ public sealed class PayrollController(
     {
         try
         {
-            return Ok(await payroll.RecordPaymentAsync(id, command, Actor(), cancellationToken));
+            return Ok(await payroll.RecordPaymentAsync(id, command, await ActorAsync(cancellationToken), cancellationToken));
         }
         catch (UnauthorizedAccessException exception)
         {
@@ -324,7 +357,7 @@ public sealed class PayrollController(
     {
         try
         {
-            return Ok(await payroll.CloseRunAsync(id, Actor(), cancellationToken));
+            return Ok(await payroll.CloseRunAsync(id, await ActorAsync(cancellationToken), cancellationToken));
         }
         catch (UnauthorizedAccessException exception)
         {
@@ -342,12 +375,19 @@ public sealed class PayrollController(
 
     private bool BranchEnabled() => TenantPlanFeatures.SupportsBranches(currentTenant.CompanySize);
 
-    private PayrollActor Actor() => new(
-        Guid.TryParse(User.FindFirstValue("sub"), out var userId) ? userId : null,
-        User.FindFirstValue("email") ?? User.Identity?.Name ?? "Payroll user",
-        User.IsInRole(ThreadFlowRoles.PayrollOfficer)
-            ? ThreadFlowRoles.PayrollOfficer
-            : ThreadFlowRoles.TenantOwnerManager);
+    private async Task<PayrollActor> ActorAsync(CancellationToken cancellationToken)
+    {
+        var isPayroll = User.IsInRole(ThreadFlowRoles.PayrollOfficer);
+        var branchId = isPayroll && BranchEnabled()
+            ? await branchAssignments.GetAssignedBranchIdAsync(User, cancellationToken)
+            : null;
+        return new PayrollActor(
+            Guid.TryParse(User.FindFirstValue("sub"), out var userId) ? userId : null,
+            User.FindFirstValue("email") ?? User.Identity?.Name ?? "Payroll user",
+            isPayroll ? ThreadFlowRoles.PayrollOfficer : ThreadFlowRoles.TenantOwnerManager,
+            branchId,
+            BranchEnabled());
+    }
 
     private ObjectResult Forbidden(string message) =>
         StatusCode(StatusCodes.Status403Forbidden, new { error = message });

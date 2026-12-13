@@ -445,14 +445,16 @@ public sealed partial class TenantOwnerManagerForm : Form
                 _subtitle.Text = "Company locations. Deactivated branches stay in sales history.";
                 break;
             case WorkspaceView.Attendance:
-                _title.Text = "Attendance & timesheets";
+                _title.Text = "Attendance reports";
                 _subtitle.Text = _canManageBranches
-                    ? "Company-wide attendance across every branch. HR reviews and locks entries."
-                    : "Company-wide attendance. HR reviews and locks entries.";
+                    ? "Read attendance records for all branches or choose one branch."
+                    : "Read company-wide attendance records.";
                 break;
             case WorkspaceView.Payroll:
-                _title.Text = "Payroll";
-                _subtitle.Text = "Review totals, branch split and employee lines, then approve or return.";
+                _title.Text = "Payroll reports";
+                _subtitle.Text = _canManageBranches
+                    ? "Read payroll runs and totals across all branches or choose one branch."
+                    : "Read company-wide payroll runs and totals.";
                 break;
             default:
                 _title.Text = "Workspace";

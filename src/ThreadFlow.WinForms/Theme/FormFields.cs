@@ -497,6 +497,7 @@ internal sealed class DateField : Control
     private static readonly Pallets Palette = new();
 
     private DateTime? _value;
+    private DateTime? _maxDate;
     private CalendarPopup? _popup;
     private Rectangle _clearBounds;
     private bool _hover;
@@ -530,6 +531,8 @@ internal sealed class DateField : Control
             // set by code or picked in the calendar can never sit before the limit.
             if (value is DateTime picked && MinDate is DateTime min && picked.Date < min.Date)
                 value = min.Date;
+            if (value is DateTime maximumCandidate && MaxDate is DateTime max && maximumCandidate.Date > max.Date)
+                value = max.Date;
 
             if (_value == value?.Date)
                 return;
@@ -548,10 +551,52 @@ internal sealed class DateField : Control
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal DateTime? MinDate { get; set; }
 
+    /// <summary>The latest day this field accepts. The calendar greys out anything later.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal DateTime? MaxDate
+    {
+        get => _maxDate;
+        set
+        {
+            _maxDate = value?.Date;
+            if (_value is DateTime selected && _maxDate is DateTime max && selected.Date > max)
+                Value = max;
+        }
+    }
+
+    internal bool IsActive => Focused || _popup is { Visible: true };
+
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal string EmptyText { get; set; } = "Not set";
 
     internal event EventHandler? ValueChanged;
+    internal event EventHandler? ActiveStateChanged;
+
+    /// <summary>
+    /// The width this field needs so the whole formatted date and the calendar glyph fit. A
+    /// filter strip uses it instead of a guessed width, which is what clipped the year at larger
+    /// display scaling.
+    /// </summary>
+    internal int PreferredWidth
+    {
+        get
+        {
+            var scale = DeviceDpi / 96f;
+            const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+            var sample = TextRenderer.MeasureText(
+                "Wed, 30 Dec 2026",
+                Font,
+                new Size(int.MaxValue, int.MaxValue),
+                flags).Width;
+            // Text padding, the calendar glyph and its tail, and the clear button when allowed.
+            var chrome = (int)Math.Round((16 + 8 + 8 + 16) * scale);
+            var clear = AllowClear ? (int)Math.Round(26 * scale) : 0;
+            return sample + chrome + clear;
+        }
+    }
+
+    public override Size GetPreferredSize(Size proposedSize) =>
+        new(PreferredWidth, Math.Max(Height, Size.Height));
 
     protected override void OnMouseEnter(EventArgs e)
     {
@@ -565,6 +610,18 @@ internal sealed class DateField : Control
         _hover = false;
         Invalidate();
         base.OnMouseLeave(e);
+    }
+
+    protected override void OnGotFocus(EventArgs e)
+    {
+        base.OnGotFocus(e);
+        ActiveStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    protected override void OnLostFocus(EventArgs e)
+    {
+        base.OnLostFocus(e);
+        ActiveStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -619,7 +676,7 @@ internal sealed class DateField : Control
         if (owner is null)
             return;
 
-        var popup = new CalendarPopup(_value, AllowClear, MinDate);
+        var popup = new CalendarPopup(_value, AllowClear, MinDate, MaxDate);
         popup.DayChosen += date =>
         {
             Value = date;
@@ -637,9 +694,11 @@ internal sealed class DateField : Control
 
             if (!IsDisposed)
                 Focus();
+            ActiveStateChanged?.Invoke(this, EventArgs.Empty);
         };
 
         _popup = popup;
+        ActiveStateChanged?.Invoke(this, EventArgs.Empty);
         popup.Show(owner);
         popup.PlaceBelow(this);
         popup.Activate();
@@ -747,7 +806,7 @@ internal sealed class DateField : Control
 /// <summary>
 /// The month calendar that drops out of a <see cref="DateField"/>: Monday-first grid, ‹ › month
 /// steps, today ringed, the chosen day filled, and Today (plus Clear date for optional fields) in
-/// the footer. Every day stays selectable, because hire and end dates are often in the past.
+/// the footer. Dates outside the field's allowed range are disabled.
 /// </summary>
 internal sealed class CalendarPopup : Form
 {
@@ -774,6 +833,7 @@ internal sealed class CalendarPopup : Form
     private readonly DateTime? _selected;
     private readonly bool _allowClear;
     private readonly DateTime? _minDate;
+    private readonly DateTime? _maxDate;
 
     private DateTime _month;
     private int _hoverIndex = -1;
@@ -787,11 +847,12 @@ internal sealed class CalendarPopup : Form
     public event Action<DateTime>? DayChosen;
     public event Action? Cleared;
 
-    public CalendarPopup(DateTime? selected, bool allowClear, DateTime? minDate = null)
+    public CalendarPopup(DateTime? selected, bool allowClear, DateTime? minDate = null, DateTime? maxDate = null)
     {
         _selected = selected?.Date;
         _allowClear = allowClear;
         _minDate = minDate?.Date;
+        _maxDate = maxDate?.Date;
 
         var anchor = _selected ?? DateTime.Today;
         _month = new DateTime(anchor.Year, anchor.Month, 1);
@@ -882,8 +943,10 @@ internal sealed class CalendarPopup : Form
 
     private DateTime FirstCell => _month.AddDays(-(((int)_month.DayOfWeek + 6) % 7));
 
-    /// <summary>A day before the earliest allowed date is shown but cannot be chosen.</summary>
-    private bool IsDisabled(DateTime date) => _minDate is DateTime min && date.Date < min;
+    /// <summary>Days outside the allowed range are shown but cannot be chosen.</summary>
+    private bool IsDisabled(DateTime date) =>
+        (_minDate is DateTime min && date.Date < min) ||
+        (_maxDate is DateTime max && date.Date > max);
 
     private bool CanGoBack => _month > new DateTime(1900, 1, 1);
     private bool CanGoForward =>
@@ -920,7 +983,10 @@ internal sealed class CalendarPopup : Form
 
     private void Choose(DateTime date)
     {
-        // Today, and a day chosen outside the allowed range, settle on the earliest day.
+        if (_maxDate is DateTime max && date.Date > max)
+            return;
+
+        // Today, and a day chosen before the allowed range, settle on its earliest day.
         if (_minDate is DateTime min && date.Date < min)
             date = min;
 

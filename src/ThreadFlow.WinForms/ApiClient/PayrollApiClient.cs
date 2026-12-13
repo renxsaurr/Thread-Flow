@@ -2,10 +2,7 @@ using System.Net.Http.Json;
 
 namespace ThreadFlow.WinForms.ApiClient;
 
-/// <summary>
-/// Attendance and payroll calls. The tenant, the plan and (for a Branch Manager) the branch all
-/// come from the signed-in token, so none of these requests carry a tenant or branch override.
-/// </summary>
+/// <summary>Attendance and payroll calls, scoped by the authenticated role and branch assignment.</summary>
 public sealed class PayrollApiClient
 {
     private static readonly HttpClient Http = new()
@@ -162,6 +159,104 @@ public sealed class PayrollApiClient
             ?? throw new InvalidOperationException("The API returned an empty attendance entry.");
     }
 
+    // ---- Work schedules and the daily roster ------------------------------------------------
+
+    public async Task<List<WorkScheduleTemplateDto>> GetWorkSchedulesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<List<WorkScheduleTemplateDto>>(
+            await Http.GetAsync("api/attendance/schedules", cancellationToken), cancellationToken) ?? [];
+    }
+
+    public async Task<WorkScheduleTemplateDto> SaveWorkScheduleAsync(
+        SaveWorkScheduleDto schedule,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<WorkScheduleTemplateDto>(
+            await Http.PostAsJsonAsync("api/attendance/schedules", schedule, cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty work schedule.");
+    }
+
+    public async Task<int> AssignWorkScheduleAsync(
+        Guid templateId,
+        AssignWorkScheduleDto assignment,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        var response = await Http.PostAsJsonAsync(
+            $"api/attendance/schedules/{templateId}/assign", assignment, cancellationToken);
+        var result = await ReadAsync<AssignResultDto>(response, cancellationToken);
+        return result?.Assigned ?? 0;
+    }
+
+    public async Task<EmployeeScheduleDetailDto> GetEmployeeScheduleAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<EmployeeScheduleDetailDto>(
+            await Http.GetAsync($"api/attendance/schedules/employees/{employeeId}", cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty employee schedule.");
+    }
+
+    public async Task<EmployeeScheduleDetailDto> SaveRosterOverrideAsync(
+        Guid employeeId,
+        SaveRosterOverrideDto rosterChange,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<EmployeeScheduleDetailDto>(
+            await Http.PostAsJsonAsync(
+                $"api/attendance/schedules/employees/{employeeId}/overrides",
+                rosterChange,
+                cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty employee schedule.");
+    }
+
+    public async Task<AttendanceRosterDto> GetAttendanceRosterAsync(
+        DateTime date,
+        Guid? branchId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        var url = $"api/attendance/roster?date={date:yyyy-MM-dd}";
+        if (branchId is Guid branch)
+            url += $"&branchId={branch}";
+
+        return await ReadAsync<AttendanceRosterDto>(
+            await Http.GetAsync(url, cancellationToken), cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty roster.");
+    }
+
+    public async Task<RosterSaveResultDto> SaveAttendanceRosterAsync(
+        SaveRosterDto command,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        return await ReadAsync<RosterSaveResultDto>(
+            await Http.PostAsJsonAsync("api/attendance/roster", command, cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty roster result.");
+    }
+
+    public async Task<RosterSubmitResultDto> SubmitAttendanceRosterAsync(
+        DateTime date,
+        Guid? branchId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ApiSession.ApplyAuthorization(Http);
+        var command = new SaveRosterDto(date, branchId, null);
+        return await ReadAsync<RosterSubmitResultDto>(
+            await Http.PostAsJsonAsync("api/attendance/roster/finalize", command, cancellationToken),
+            cancellationToken)
+            ?? throw new InvalidOperationException("The API returned an empty roster result.");
+    }
+
     // ---- Payroll ----------------------------------------------------------------------------
 
     public async Task<List<PayrollEmployeeDto>> GetPayEmployeesAsync(
@@ -266,12 +361,18 @@ public sealed class PayrollApiClient
 
     public async Task<List<PayrollRunRowDto>> GetPayrollRunsAsync(
         string? status = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? branchId = null)
     {
         ApiSession.ApplyAuthorization(Http);
         var url = "api/payroll/runs";
+        var query = new List<string>();
         if (!string.IsNullOrWhiteSpace(status) && status != "All statuses")
-            url += $"?status={Uri.EscapeDataString(status)}";
+            query.Add($"status={Uri.EscapeDataString(status)}");
+        if (branchId is Guid branch)
+            query.Add($"branchId={branch}");
+        if (query.Count > 0)
+            url += "?" + string.Join("&", query);
 
         return await ReadAsync<List<PayrollRunRowDto>>(
             await Http.GetAsync(url, cancellationToken), cancellationToken) ?? [];
@@ -308,29 +409,13 @@ public sealed class PayrollApiClient
             ?? throw new InvalidOperationException("The API returned an empty payroll run.");
     }
 
-    public async Task<PayrollRunDetailDto> SubmitPayrollRunAsync(
+    public async Task<PayrollRunDetailDto> FinalizePayrollRunAsync(
         Guid id,
         CancellationToken cancellationToken = default)
     {
         ApiSession.ApplyAuthorization(Http);
         return await ReadAsync<PayrollRunDetailDto>(
-            await Http.PostAsync($"api/payroll/runs/{id}/submit", null, cancellationToken),
-            cancellationToken)
-            ?? throw new InvalidOperationException("The API returned an empty payroll run.");
-    }
-
-    public async Task<PayrollRunDetailDto> DecidePayrollRunAsync(
-        Guid id,
-        bool approve,
-        string? note,
-        CancellationToken cancellationToken = default)
-    {
-        ApiSession.ApplyAuthorization(Http);
-        return await ReadAsync<PayrollRunDetailDto>(
-            await Http.PostAsJsonAsync(
-                $"api/payroll/runs/{id}/decision",
-                new ReviewDto(approve, note),
-                cancellationToken),
+            await Http.PostAsync($"api/payroll/runs/{id}/finalize", null, cancellationToken),
             cancellationToken)
             ?? throw new InvalidOperationException("The API returned an empty payroll run.");
     }
@@ -415,7 +500,7 @@ public sealed class PayrollApiClient
 // ---- Attendance DTOs ------------------------------------------------------------------------
 
 public sealed record AttendanceContextDto(
-    bool BranchEnabled, bool CanRecord, bool CanReview, string ScopeLabel, string BranchName);
+    bool BranchEnabled, bool CanRecord, string ScopeLabel, string BranchName);
 
 public sealed record AttendanceBranchDto(Guid Id, string Code, string Name)
 {
@@ -423,14 +508,13 @@ public sealed record AttendanceBranchDto(Guid Id, string Code, string Name)
 }
 
 public sealed record AttendanceEmployeeDto(
-    Guid Id, string EmployeeNumber, string FullName, Guid? BranchId, string BranchName)
+    Guid Id, string EmployeeNumber, string FullName, Guid? BranchId, string BranchName, string AssignedSchedule)
 {
     public override string ToString() => $"{FullName} ({EmployeeNumber})";
 }
 
 public sealed record AttendanceOptionsDto(
     bool BranchEnabled,
-    bool CanReview,
     List<AttendanceBranchDto> Branches,
     List<AttendanceEmployeeDto> Employees,
     List<string> Statuses,
@@ -521,6 +605,138 @@ public sealed record SubmitPeriodResultDto(int Submitted);
 
 public sealed record ReviewDto(bool Approve, string? Note);
 
+// ---- Work schedule and roster DTOs ----------------------------------------------------------
+
+public sealed record WorkScheduleTemplateDto(
+    Guid Id,
+    string Name,
+    string WorkDays,
+    string WorkDaysLabel,
+    string StartText,
+    string EndText,
+    int BreakMinutes,
+    string ScheduledHoursText,
+    bool IsActive,
+    int AssignedEmployees,
+    string Notes,
+    string UpdatedBy,
+    DateTime UpdatedAtUtc)
+{
+    public string TimeText => $"{StartText}–{EndText}";
+    public string BreakText => $"{BreakMinutes} min";
+    public string StatusText => IsActive ? "Active" : "Inactive";
+    public string AssignmentText => AssignedEmployees == 0 ? "Not assigned" : $"{AssignedEmployees} employee(s)";
+    public override string ToString() => $"{Name} ({WorkDaysLabel}, {TimeText})";
+}
+
+public sealed record SaveWorkScheduleDto(
+    Guid? Id,
+    string? Name,
+    string? WorkDays,
+    TimeSpan? StartTime,
+    TimeSpan? EndTime,
+    int BreakMinutes,
+    bool IsActive,
+    string? Notes);
+
+public sealed record AssignWorkScheduleDto(
+    List<Guid>? EmployeeIds,
+    DateTime? EffectiveFrom,
+    DateTime? EffectiveTo,
+    string? Note);
+
+public sealed record AssignResultDto(int Assigned);
+
+public sealed record EmployeeWorkScheduleDto(
+    Guid Id,
+    string TemplateName,
+    string WorkDaysLabel,
+    string StartText,
+    string EndText,
+    int BreakMinutes,
+    DateTime EffectiveFrom,
+    DateTime? EffectiveTo,
+    string Note,
+    string CreatedBy,
+    DateTime CreatedAtUtc)
+{
+    public string RangeText => EffectiveTo is DateTime end
+        ? $"{EffectiveFrom:MMM d, yyyy} – {end:MMM d, yyyy}"
+        : $"{EffectiveFrom:MMM d, yyyy} – current";
+
+    public string HoursText => $"{StartText}–{EndText}, break {BreakMinutes} min";
+}
+
+public sealed record EmployeeRosterOverrideDto(
+    Guid Id, DateTime WorkDate, string StartText, string EndText, int? BreakMinutes, string Note, string CreatedBy)
+{
+    public string HoursText => StartText.Length == 0
+        ? "Break / note only"
+        : $"{StartText}–{EndText}";
+}
+
+public sealed record EmployeeScheduleDetailDto(
+    Guid EmployeeId,
+    string EmployeeNumber,
+    string FullName,
+    EmployeeWorkScheduleDto? Current,
+    List<EmployeeWorkScheduleDto> History,
+    List<EmployeeRosterOverrideDto> Overrides);
+
+public sealed record SaveRosterOverrideDto(
+    DateTime? WorkDate, TimeSpan? StartTime, TimeSpan? EndTime, int? BreakMinutes, string? Note);
+
+public sealed record AttendanceRosterRowDto(
+    Guid? AttendanceId,
+    Guid EmployeeId,
+    string EmployeeNumber,
+    string EmployeeName,
+    string JobTitle,
+    Guid? ScheduleId,
+    string ScheduleName,
+    decimal ScheduledHours,
+    string AttendanceType,
+    decimal HoursWorked,
+    string Notes,
+    string Status,
+    bool Editable,
+    string Flag);
+
+public sealed record AttendanceRosterDto(
+    DateTime WorkDate,
+    bool BranchEnabled,
+    string ScopeLabel,
+    List<AttendanceScheduleOptionDto> Schedules,
+    List<AttendanceRosterRowDto> Rows);
+
+public sealed record AttendanceScheduleOptionDto(
+    Guid Id, string Name, string WorkDays, string WorkDaysLabel, string TimeText,
+    int BreakMinutes, decimal ScheduledHours)
+{
+    public override string ToString() => $"{Name} · {WorkDaysLabel} · {TimeText}";
+}
+
+public sealed record SaveRosterEntryDto(
+    Guid EmployeeId,
+    Guid? ScheduleId,
+    string? AttendanceType,
+    decimal HoursWorked,
+    string? Notes);
+
+public sealed record SaveRosterDto(
+    DateTime? WorkDate,
+    Guid? BranchId,
+    List<SaveRosterEntryDto>? Entries);
+
+public sealed record RosterRowErrorDto(
+    Guid EmployeeId, string EmployeeNumber, string EmployeeName, string Message);
+
+public sealed record RosterSaveResultDto(
+    AttendanceRosterDto Roster, int Saved, List<RosterRowErrorDto> Errors);
+
+public sealed record RosterSubmitResultDto(
+    AttendanceRosterDto Roster, int Submitted, int NotRecorded, List<RosterRowErrorDto> Errors);
+
 // ---- Payroll DTOs ---------------------------------------------------------------------------
 
 public sealed record PayrollContextDto(
@@ -544,7 +760,10 @@ public sealed record PayrollEmployeeDto(
     string BranchName,
     string Status,
     string PayBasis,
-    decimal? PayRate);
+    decimal? PayRate)
+{
+    public string PayBasisLabel => PayrollLabels.PayBasis(PayBasis);
+}
 
 public sealed record CompensationHistoryDto(
     Guid Id,
@@ -554,7 +773,22 @@ public sealed record CompensationHistoryDto(
     DateTime? EffectiveTo,
     string Note,
     string CreatedBy,
-    DateTime CreatedAtUtc);
+    DateTime CreatedAtUtc)
+{
+    public string PayBasisLabel => PayrollLabels.PayBasis(PayBasis);
+}
+
+public static class PayrollLabels
+{
+    public static string PayBasis(string? value) => value?.ToLowerInvariant() switch
+    {
+        "monthly" => "Monthly salary",
+        "semi-monthly" => "Semi-monthly per run",
+        "daily" => "Daily rate",
+        "hourly" => "Hourly rate",
+        _ => value ?? string.Empty
+    };
+}
 
 public sealed record AddCompensationHistoryDto(
     DateTime? EffectiveFrom,
@@ -700,7 +934,10 @@ public sealed record PayrollRunEmployeeDto(
     decimal NetPay,
     string Status,
     string Notes,
-    List<PayrollRunItemDto> Items);
+    List<PayrollRunItemDto> Items)
+{
+    public string PayBasisLabel => PayrollLabels.PayBasis(PayBasis);
+}
 
 public sealed record PayrollBranchSummaryDto(
     Guid? BranchId,

@@ -28,8 +28,8 @@ public sealed partial class HumanResourcesForm
         AddGridColumn(_payEmployeesGrid, nameof(PayrollEmployeeDto.Department), "Department", fit, 130, 100);
         AddGridColumn(_payEmployeesGrid, nameof(PayrollEmployeeDto.BranchName), "Branch", fit, 120, 90);
         AddGridColumn(_payEmployeesGrid, nameof(PayrollEmployeeDto.Status), "Status", fit, 90, 80);
-        AddGridColumn(_payEmployeesGrid, nameof(PayrollEmployeeDto.PayBasis), "Pay basis", fit, 110, 90);
-        AddGridColumn(_payEmployeesGrid, nameof(PayrollEmployeeDto.PayRate), "Rate", fit, 110, 90, "N2", alignRight: true);
+        AddGridColumn(_payEmployeesGrid, nameof(PayrollEmployeeDto.PayBasisLabel), "Rate basis", fit, 150, 120);
+        AddGridColumn(_payEmployeesGrid, nameof(PayrollEmployeeDto.PayRate), "Rate amount", fit, 110, 90, "N2", alignRight: true);
 
         _payEmployeesGrid.SelectionChanged += (_, _) => UpdatePayEmployeeActions();
         _payEmployeesGrid.CellDoubleClick += async (_, e) =>
@@ -63,7 +63,7 @@ public sealed partial class HumanResourcesForm
             var withoutRate = employees.Count(employee => employee.PayRate is null);
             _payEmployeesHint.Text = employees.Count == 0
                 ? "No employee records yet. HR adds employees in its own workspace."
-                : $"{employees.Count} employee(s) · {withoutRate} without a pay rate";
+                : $"{employees.Count} employee(s) · {withoutRate} without a rate · Monthly is per month; semi-monthly is per run";
         }
         catch (Exception exception)
         {
@@ -122,6 +122,18 @@ private sealed class PayCompensationDialog : Form
     private const int DialogHeight = 640;
 
     private static readonly Pallets Palette = new();
+    private static readonly PayBasisChoice[] BasisOptions =
+    [
+        new("Monthly", "Monthly salary"),
+        new("Semi-monthly", "Semi-monthly per run"),
+        new("Daily", "Daily rate"),
+        new("Hourly", "Hourly rate")
+    ];
+
+    private sealed record PayBasisChoice(string Value, string Label)
+    {
+        public override string ToString() => Label;
+    }
 
     private readonly DateField _effectiveFrom = new();
     private readonly ComboBox _payBasis = new SelectBox();
@@ -150,7 +162,7 @@ private sealed class PayCompensationDialog : Form
 
         var summary = new Label
         {
-            Text = $"Current: {employee.PayBasis} · " +
+            Text = $"Current: {PayrollLabels.PayBasis(employee.PayBasis)} · " +
                 (employee.PayRate is decimal rate
                     ? TenantCurrencyFormatter.Format(rate)
                     : "no pay rate on record"),
@@ -166,9 +178,9 @@ private sealed class PayCompensationDialog : Form
         var columnWidth = (innerWidth - columnGap * 2) / 3;
         var fieldsTop = bodyTop + 32;
 
-        _payBasis.Items.AddRange(["Monthly", "Semi-monthly", "Daily", "Hourly"]);
-        _payBasis.SelectedItem = _payBasis.Items.Cast<string>().FirstOrDefault(option =>
-            string.Equals(option, employee.PayBasis, StringComparison.OrdinalIgnoreCase)) ?? "Monthly";
+        _payBasis.Items.AddRange(BasisOptions.Cast<object>().ToArray());
+        _payBasis.SelectedItem = BasisOptions.FirstOrDefault(option =>
+            string.Equals(option.Value, employee.PayBasis, StringComparison.OrdinalIgnoreCase)) ?? BasisOptions[0];
         _payRate.Text = employee.PayRate?.ToString("0.00", CultureInfo.CurrentCulture) ?? string.Empty;
         _effectiveFrom.Value = DateTime.Today;
 
@@ -178,13 +190,13 @@ private sealed class PayCompensationDialog : Form
             Location = new Point(pad, fieldsTop + 22),
             Size = new Size(columnWidth, DialogChrome.ButtonHeight)
         };
-        var basisLabel = FieldLabel("Pay basis", new Point(pad + columnWidth + columnGap, fieldsTop));
+        var basisLabel = FieldLabel("Rate basis", new Point(pad + columnWidth + columnGap, fieldsTop));
         var basisFrame = new FieldFrame(_payBasis)
         {
             Location = new Point(pad + columnWidth + columnGap, fieldsTop + 22),
             Size = new Size(columnWidth, DialogChrome.ButtonHeight)
         };
-        var rateLabel = FieldLabel("Pay rate", new Point(pad + (columnWidth + columnGap) * 2, fieldsTop));
+        var rateLabel = FieldLabel("Rate amount", new Point(pad + (columnWidth + columnGap) * 2, fieldsTop));
         var rateFrame = new FieldFrame(_payRate)
         {
             Location = new Point(pad + (columnWidth + columnGap) * 2, fieldsTop + 22),
@@ -198,13 +210,18 @@ private sealed class PayCompensationDialog : Form
             Size = new Size(innerWidth, DialogChrome.ButtonHeight)
         };
 
+        var effectiveHint = PayrollUi.Muted(
+            "Pay runs use the version effective on each work date; past periods need an earlier effective date.");
+        effectiveHint.Location = new Point(pad, fieldsTop + 138);
+        effectiveHint.Size = new Size(innerWidth, 18);
+
         var historyCaption = PayrollUi.Caption("EFFECTIVE-DATED PAY HISTORY");
         historyCaption.Location = new Point(pad, fieldsTop + 156);
 
         PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.EffectiveFrom), "From", 95, 80, "d");
         PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.EffectiveTo), "To", 95, 80, "d");
-        PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.PayBasis), "Basis", 100, 80);
-        PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.PayRate), "Rate", 90, 70, "N2", alignRight: true);
+        PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.PayBasisLabel), "Rate basis", 140, 110);
+        PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.PayRate), "Rate amount", 90, 70, "N2", alignRight: true);
         PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.Note), "Note", 220, 150, wrap: true);
         PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.CreatedBy), "Recorded by", 130, 100);
 
@@ -252,7 +269,7 @@ private sealed class PayCompensationDialog : Form
         Controls.AddRange(
         [
             header, summary, dateLabel, dateFrame, basisLabel, basisFrame, rateLabel, rateFrame,
-            noteLabel, noteFrame, historyCaption, _history, _error, divider, _save, cancel
+            noteLabel, noteFrame, effectiveHint, historyCaption, _history, _error, divider, _save, cancel
         ]);
 
         AutoScaleDimensions = new SizeF(96F, 96F);
@@ -280,16 +297,10 @@ private sealed class PayCompensationDialog : Form
         _error.Text = string.Empty;
 
         var text = _payRate.Text.Trim();
-        decimal? payRate = null;
-        if (text.Length > 0)
+        if (!decimal.TryParse(text, NumberStyles.Number, CultureInfo.CurrentCulture, out var payRate) || payRate <= 0m)
         {
-            if (!decimal.TryParse(text, NumberStyles.Number, CultureInfo.CurrentCulture, out var parsed))
-            {
-                _error.Text = "The pay rate must be a number, or left blank.";
-                return;
-            }
-
-            payRate = parsed;
+            _error.Text = "Enter a positive pay rate before recording this version.";
+            return;
         }
 
         _save.Enabled = false;
@@ -297,7 +308,7 @@ private sealed class PayCompensationDialog : Form
         {
             var message = await _addAsync(new AddCompensationHistoryDto(
                 _effectiveFrom.Value,
-                _payBasis.SelectedItem as string ?? "Monthly",
+                (_payBasis.SelectedItem as PayBasisChoice)?.Value ?? "Monthly",
                 payRate,
                 _note.Text.Trim()));
 
@@ -316,5 +327,6 @@ private sealed class PayCompensationDialog : Form
                 _save.Enabled = true;
         }
     }
+
 }
 }

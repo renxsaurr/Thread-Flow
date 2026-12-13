@@ -126,17 +126,23 @@ public sealed class EmployeeDirectoryService(TenantDbContext db)
 
     public async Task<WorkforceOptions> GetOptionsAsync(
         bool branchEnabled,
+        Guid? branchId = null,
         CancellationToken cancellationToken = default)
     {
+        var branchesQuery = db.Branches.AsNoTracking().Where(branch => branch.IsActive);
+        if (branchEnabled && branchId is Guid assignedBranch)
+            branchesQuery = branchesQuery.Where(branch => branch.Id == assignedBranch);
         var branches = branchEnabled
-            ? await db.Branches.AsNoTracking()
-                .Where(branch => branch.IsActive)
+            ? await branchesQuery
                 .OrderBy(branch => branch.Name)
                 .Select(branch => new WorkforceBranchOption(branch.Id, branch.Code, branch.Name))
                 .ToListAsync(cancellationToken)
             : [];
 
-        var departments = await db.Employees.AsNoTracking()
+        var scopedEmployees = db.Employees.AsNoTracking().AsQueryable();
+        if (branchEnabled && branchId is Guid employeeBranch)
+            scopedEmployees = scopedEmployees.Where(employee => employee.BranchId == employeeBranch);
+        var departments = await scopedEmployees
             .Where(employee => employee.Department != string.Empty)
             .Select(employee => employee.Department)
             .Distinct()
@@ -144,7 +150,7 @@ public sealed class EmployeeDirectoryService(TenantDbContext db)
             .ToListAsync(cancellationToken);
 
         // A company's own employment wording (Seasonal, Casual…) is suggested back to them.
-        var usedTypes = await db.Employees.AsNoTracking()
+        var usedTypes = await scopedEmployees
             .Select(employee => employee.EmploymentType)
             .Distinct()
             .ToListAsync(cancellationToken);
@@ -250,9 +256,14 @@ public sealed class EmployeeDirectoryService(TenantDbContext db)
     }
 
     /// <summary>Company-wide headcount for the overview page, independent of the directory page.</summary>
-    public async Task<WorkforceSummary> GetSummaryAsync(CancellationToken cancellationToken = default)
+    public async Task<WorkforceSummary> GetSummaryAsync(
+        Guid? branchId = null,
+        CancellationToken cancellationToken = default)
     {
-        var rows = await db.Employees.AsNoTracking()
+        var employees = db.Employees.AsNoTracking().AsQueryable();
+        if (branchId is Guid assignedBranch)
+            employees = employees.Where(employee => employee.BranchId == assignedBranch);
+        var rows = await employees
             .Select(employee => new { employee.Department, employee.Status })
             .ToListAsync(cancellationToken);
 

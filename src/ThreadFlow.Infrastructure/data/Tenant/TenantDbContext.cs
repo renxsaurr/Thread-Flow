@@ -62,6 +62,9 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
     public DbSet<AttendanceRecord> AttendanceRecords => Set<AttendanceRecord>();
     public DbSet<AttendanceCorrection> AttendanceCorrections => Set<AttendanceCorrection>();
     public DbSet<AttendanceAuditEvent> AttendanceAuditEvents => Set<AttendanceAuditEvent>();
+    public DbSet<WorkScheduleTemplate> WorkScheduleTemplates => Set<WorkScheduleTemplate>();
+    public DbSet<EmployeeWorkSchedule> EmployeeWorkSchedules => Set<EmployeeWorkSchedule>();
+    public DbSet<EmployeeRosterOverride> EmployeeRosterOverrides => Set<EmployeeRosterOverride>();
     public DbSet<PayrollSettings> PayrollSettings => Set<PayrollSettings>();
     public DbSet<PayComponent> PayComponents => Set<PayComponent>();
     public DbSet<PayComponentRate> PayComponentRates => Set<PayComponentRate>();
@@ -748,6 +751,8 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
             // by this index, so two recorders cannot double-count a day.
             entity.HasIndex(x => new { x.EmployeeId, x.WorkDate }).IsUnique();
             entity.Property(x => x.AttendanceType).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.WorkScheduleName).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.HoursWorked).HasPrecision(9, 2);
             entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
             entity.Property(x => x.OvertimeHours).HasPrecision(9, 2);
             entity.Property(x => x.Notes).HasMaxLength(1000).IsRequired();
@@ -792,6 +797,49 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
             entity.Property(x => x.Actor).HasMaxLength(254).IsRequired();
             entity.HasIndex(x => new { x.AttendanceId, x.OccurredAtUtc });
             entity.HasOne<AttendanceRecord>().WithMany().HasForeignKey(x => x.AttendanceId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<WorkScheduleTemplate>(entity =>
+        {
+            entity.ToTable("WorkScheduleTemplates");
+            entity.HasKey(x => x.Id);
+            // HR reuses one template for many people, so its name is the label they pick twice
+            // and must stay unambiguous.
+            entity.HasIndex(x => x.Name).IsUnique();
+            entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.WorkDays).HasMaxLength(WorkScheduleDays.MaxLength).IsRequired();
+            entity.Property(x => x.Notes).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.UpdatedBy).HasMaxLength(254).IsRequired();
+        });
+
+        modelBuilder.Entity<EmployeeWorkSchedule>(entity =>
+        {
+            entity.ToTable("EmployeeWorkSchedules");
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => new { x.EmployeeId, x.EffectiveFrom });
+            entity.Property(x => x.TemplateName).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.WorkDays).HasMaxLength(WorkScheduleDays.MaxLength).IsRequired();
+            entity.Property(x => x.Note).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(254).IsRequired();
+            // The row is copied from the template, so a later template edit cannot rewrite what
+            // a past attendance row or payroll run already used.
+            entity.HasOne<WorkScheduleTemplate>().WithMany().HasForeignKey(x => x.TemplateId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Employee>().WithMany().HasForeignKey(x => x.EmployeeId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<EmployeeRosterOverride>(entity =>
+        {
+            entity.ToTable("EmployeeRosterOverrides");
+            entity.HasKey(x => x.Id);
+            // One date-specific roster change per person per day.
+            entity.HasIndex(x => new { x.EmployeeId, x.WorkDate }).IsUnique();
+            entity.Property(x => x.Note).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(254).IsRequired();
+            entity.HasOne<Employee>().WithMany().HasForeignKey(x => x.EmployeeId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

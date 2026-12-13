@@ -4,9 +4,8 @@ using ThreadFlow.WinForms.Theme;
 namespace ThreadFlow.WinForms;
 
 /// <summary>
-/// The Tenant Owner's company-wide attendance review and payroll approval pages. Attendance is
-/// read-only here (HR locks it); payroll totals, branch split and employee lines are visible and
-/// the owner approves or returns a run. No payment or rate editing is offered.
+/// The Tenant Owner's read-only attendance and payroll reports. Medium tenants can filter both
+/// reports by branch; all changes remain with HR and the Payroll Officer.
 /// </summary>
 public sealed partial class TenantOwnerManagerForm
 {
@@ -20,11 +19,7 @@ public sealed partial class TenantOwnerManagerForm
     private readonly ComboBox _attendanceReviewStatus = new SelectBox();
     private readonly Label _attendanceReviewHint = PayrollUi.Muted(string.Empty);
     private readonly RoundedButton _attendanceReviewRefresh = MakeSecondaryButton("Refresh");
-    private readonly RoundedButton _attendanceReviewNew = MakePrimaryButton("New entry");
-    private readonly RoundedButton _attendanceReviewCorrect = MakeSecondaryButton("Correction");
-    private readonly RoundedButton _attendanceReviewSubmit = MakeSecondaryButton("Submit");
     private bool _attendanceReviewReady;
-    private AttendanceOptionsDto? _attendanceReviewOptions;
     private Control[] _attendanceBranchFieldControls = [];
     private Control[] _attendanceReviewPageControls = [];
 
@@ -32,10 +27,11 @@ public sealed partial class TenantOwnerManagerForm
     private readonly DataGridView _payrollReviewGrid = PayrollUi.Grid();
     private readonly ComboBox _payrollReviewStatus = new SelectBox();
     private readonly Label _payrollReviewHint = PayrollUi.Muted(string.Empty);
-    private readonly RoundedButton _payrollApprove = MakePrimaryButton("Approve");
-    private readonly RoundedButton _payrollReturn = MakeSecondaryButton("Return");
     private readonly RoundedButton _payrollDetails = MakeSecondaryButton("Details");
     private readonly RoundedButton _payrollRefresh = MakeSecondaryButton("Refresh");
+    private readonly ComboBox _payrollReviewBranch = new SelectBox();
+    private bool _payrollReviewReady;
+    private Control[] _payrollBranchFieldControls = [];
     private Control[] _payrollReviewPageControls = [];
 
     private void BuildAttendanceReviewPage(int contentWidth)
@@ -56,11 +52,19 @@ public sealed partial class TenantOwnerManagerForm
         _attendanceReviewBranch.Items.Add(new OwnerBranchOption(null, "All branches"));
         _attendanceReviewBranch.SelectedIndex = 0;
 
-        filters.Controls.AddRange(OwnerField("From", _attendanceReviewFrom, new Point(0, 0), 140));
-        filters.Controls.AddRange(OwnerField("To", _attendanceReviewTo, new Point(156, 0), 140));
-        _attendanceBranchFieldControls = OwnerField("Branch", _attendanceReviewBranch, new Point(312, 0), 190);
+        // The date fields take the width the full "Wed, 30 Dec 2026" text needs, so the year is
+        // never cut off at larger display scaling. Every later field follows that width.
+        const int fieldGap = 16;
+        var dateWidth = Math.Max(150, _attendanceReviewFrom.PreferredWidth);
+        var x = 0;
+        filters.Controls.AddRange(OwnerField("From", _attendanceReviewFrom, new Point(x, 0), dateWidth));
+        x += dateWidth + fieldGap;
+        filters.Controls.AddRange(OwnerField("To", _attendanceReviewTo, new Point(x, 0), dateWidth));
+        x += dateWidth + fieldGap;
+        _attendanceBranchFieldControls = OwnerField("Branch", _attendanceReviewBranch, new Point(x, 0), 190);
         filters.Controls.AddRange(_attendanceBranchFieldControls);
-        filters.Controls.AddRange(OwnerField("Status", _attendanceReviewStatus, new Point(518, 0), 170));
+        x += 190 + fieldGap;
+        filters.Controls.AddRange(OwnerField("Status", _attendanceReviewStatus, new Point(x, 0), 170));
 
         _attendanceReviewFrom.ValueChanged += async (_, _) => await RefreshOwnerAttendanceAsync();
         _attendanceReviewTo.ValueChanged += async (_, _) => await RefreshOwnerAttendanceAsync();
@@ -68,21 +72,11 @@ public sealed partial class TenantOwnerManagerForm
         _attendanceReviewStatus.SelectedIndexChanged += async (_, _) => await RefreshOwnerAttendanceAsync();
         _attendanceReviewRefresh.Size = new Size(100, ButtonHeight);
         _attendanceReviewRefresh.Click += async (_, _) => await RefreshOwnerAttendanceAsync();
-        _attendanceReviewNew.Size = new Size(110, ButtonHeight);
-        _attendanceReviewNew.Click += async (_, _) => await EditOwnerAttendanceAsync(null, correction: false);
-        _attendanceReviewCorrect.Size = new Size(110, ButtonHeight);
-        _attendanceReviewCorrect.Click += async (_, _) =>
-            await EditOwnerAttendanceAsync(SelectedOwnerAttendance(), correction: true);
-        _attendanceReviewSubmit.Size = new Size(96, ButtonHeight);
-        _attendanceReviewSubmit.Click += async (_, _) => await SubmitOwnerAttendanceAsync();
-        _attendanceReviewGrid.SelectionChanged += (_, _) => UpdateOwnerAttendanceActions();
-
         PayrollUi.AddColumn(_attendanceReviewGrid, nameof(AttendanceRowDto.WorkDateText), "Work date", 100, 100);
         PayrollUi.AddColumn(_attendanceReviewGrid, nameof(AttendanceRowDto.EmployeeName), "Employee", 160, 140);
         PayrollUi.AddColumn(_attendanceReviewGrid, nameof(AttendanceRowDto.BranchName), "Branch", 120, 100);
         PayrollUi.AddColumn(_attendanceReviewGrid, nameof(AttendanceRowDto.AttendanceType), "Type", 80, 70);
         PayrollUi.AddColumn(_attendanceReviewGrid, nameof(AttendanceRowDto.WorkedHours), "Hours", 65, 60, "N2", alignRight: true);
-        PayrollUi.AddColumn(_attendanceReviewGrid, nameof(AttendanceRowDto.OvertimeHours), "Overtime", 75, 65, "N2", alignRight: true);
         PayrollUi.AddColumn(_attendanceReviewGrid, nameof(AttendanceRowDto.Status), "Status", 90, 80);
 
         _attendanceReviewHint.Text = "Loading attendance…";
@@ -91,14 +85,7 @@ public sealed partial class TenantOwnerManagerForm
             _attendanceReviewPage,
             _attendanceReviewGrid,
             filters,
-            OwnerFooter(
-                _attendanceReviewHint,
-                [
-                    _attendanceReviewRefresh,
-                    _attendanceReviewNew,
-                    _attendanceReviewSubmit,
-                    _attendanceReviewCorrect
-                ]));
+            OwnerFooter(_attendanceReviewHint, [_attendanceReviewRefresh]));
 
         _attendanceReviewPageControls = [_attendanceReviewPage];
     }
@@ -114,28 +101,30 @@ public sealed partial class TenantOwnerManagerForm
             BackColor = Palette.BackgroundSecondary.Color
         };
         _payrollReviewStatus.Items.Add("All statuses");
-        _payrollReviewStatus.Items.AddRange(["ForApproval", "Approved", "Returned", "Paid", "Closed", "Draft"]);
+        _payrollReviewStatus.Items.AddRange(["ForApproval", "Approved", "Finalized", "Returned", "Paid", "Closed", "Draft"]);
         _payrollReviewStatus.SelectedIndex = 0;
-        filters.Controls.AddRange(OwnerField("Status", _payrollReviewStatus, new Point(0, 0), 200));
+        _payrollReviewBranch.Items.Add(new OwnerBranchOption(null, "All branches"));
+        _payrollReviewBranch.SelectedIndex = 0;
+        _payrollBranchFieldControls = OwnerField("Branch", _payrollReviewBranch, new Point(0, 0), 190);
+        filters.Controls.AddRange(_payrollBranchFieldControls);
+        filters.Controls.AddRange(OwnerField("Status", _payrollReviewStatus, new Point(206, 0), 200));
+        _payrollReviewBranch.SelectedIndexChanged += async (_, _) => await RefreshOwnerPayrollAsync();
         _payrollReviewStatus.SelectedIndexChanged += async (_, _) => await RefreshOwnerPayrollAsync();
 
         PayrollUi.AddColumn(_payrollReviewGrid, nameof(PayrollRunRowDto.Number), "Run", 90, 90);
         PayrollUi.AddColumn(_payrollReviewGrid, nameof(PayrollRunRowDto.PeriodStart), "Period start", 100, 95, "d");
         PayrollUi.AddColumn(_payrollReviewGrid, nameof(PayrollRunRowDto.PeriodEnd), "Period end", 100, 95, "d");
         PayrollUi.AddColumn(_payrollReviewGrid, nameof(PayrollRunRowDto.PayDate), "Pay date", 95, 90, "d");
+        PayrollUi.AddColumn(_payrollReviewGrid, nameof(PayrollRunRowDto.BranchName), "Branch", 120, 100);
         PayrollUi.AddColumn(_payrollReviewGrid, nameof(PayrollRunRowDto.EmployeeCount), "Employees", 85, 80, "N0", alignRight: true);
         PayrollUi.AddColumn(_payrollReviewGrid, nameof(PayrollRunRowDto.GrossTotal), "Gross", 110, 90, "C2", alignRight: true);
         PayrollUi.AddColumn(_payrollReviewGrid, nameof(PayrollRunRowDto.NetTotal), "Net", 110, 90, "C2", alignRight: true);
         PayrollUi.AddColumn(_payrollReviewGrid, nameof(PayrollRunRowDto.Status), "Status", 95, 90);
         _payrollReviewGrid.SelectionChanged += (_, _) => UpdatePayrollReviewActions();
 
-        _payrollApprove.Size = new Size(100, ButtonHeight);
-        _payrollReturn.Size = new Size(90, ButtonHeight);
         _payrollDetails.Size = new Size(96, ButtonHeight);
         _payrollRefresh.Size = new Size(100, ButtonHeight);
 
-        _payrollApprove.Click += async (_, _) => await ApproveSelectedRunAsync();
-        _payrollReturn.Click += async (_, _) => await ReturnSelectedRunAsync();
         _payrollDetails.Click += async (_, _) => await ShowSelectedRunAsync();
         _payrollRefresh.Click += async (_, _) => await RefreshOwnerPayrollAsync();
         _payrollReviewGrid.CellDoubleClick += async (_, e) =>
@@ -150,7 +139,7 @@ public sealed partial class TenantOwnerManagerForm
             _payrollReviewPage,
             _payrollReviewGrid,
             filters,
-            OwnerFooter(_payrollReviewHint, [_payrollApprove, _payrollReturn, _payrollDetails, _payrollRefresh]));
+            OwnerFooter(_payrollReviewHint, [_payrollDetails, _payrollRefresh]));
 
         _payrollReviewPageControls = [_payrollReviewPage];
     }
@@ -163,7 +152,6 @@ public sealed partial class TenantOwnerManagerForm
             {
                 _attendanceReviewReady = true;
                 var options = await _payrollApi.GetAttendanceOptionsAsync();
-                _attendanceReviewOptions = options;
                 _attendanceReviewBranch.Items.Clear();
                 _attendanceReviewBranch.Items.Add(new OwnerBranchOption(null, "All branches"));
                 foreach (var branch in options.Branches)
@@ -184,8 +172,8 @@ public sealed partial class TenantOwnerManagerForm
             _attendanceReviewGrid.DataSource = null;
             _attendanceReviewGrid.DataSource = rows;
             _attendanceReviewHint.Text =
-                $"{rows.Count} entr{(rows.Count == 1 ? "y" : "ies")} company-wide · " +
-                $"{rows.Count(row => row.Status == "Submitted")} waiting for HR review";
+                $"{rows.Count} attendance record(s) · {rows.Count(row => row.Locked)} finalized · " +
+                $"{(_attendanceReviewBranch.SelectedItem as OwnerBranchOption)?.Name ?? "All branches"}";
         }
         catch (Exception exception)
         {
@@ -193,97 +181,34 @@ public sealed partial class TenantOwnerManagerForm
             _attendanceReviewGrid.DataSource = null;
         }
 
-        UpdateOwnerAttendanceActions();
-    }
-
-    private AttendanceRowDto? SelectedOwnerAttendance() =>
-        _attendanceReviewGrid.CurrentRow?.DataBoundItem as AttendanceRowDto;
-
-    private void UpdateOwnerAttendanceActions()
-    {
-        var row = SelectedOwnerAttendance();
-        _attendanceReviewCorrect.Enabled =
-            row?.Status is "Approved" or "Locked" && row is { HasPendingCorrection: false };
-        _attendanceReviewNew.Enabled = _attendanceReviewOptions?.Employees.Count > 0;
-        _attendanceReviewSubmit.Enabled = row?.Status is "Draft" or "Returned";
-    }
-
-    private async Task SubmitOwnerAttendanceAsync()
-    {
-        if (SelectedOwnerAttendance() is not { } row)
-            return;
-
-        try
-        {
-            await _payrollApi.SubmitAttendanceAsync(row.Id);
-            await RefreshOwnerAttendanceAsync();
-        }
-        catch (Exception exception)
-        {
-            _attendanceReviewHint.Text = exception.Message;
-        }
-    }
-
-    private async Task EditOwnerAttendanceAsync(AttendanceRowDto? existing, bool correction)
-    {
-        try
-        {
-            _attendanceReviewOptions ??= await _payrollApi.GetAttendanceOptionsAsync();
-            if (_attendanceReviewOptions.Employees.Count == 0)
-            {
-                _attendanceReviewHint.Text = "There are no active employees to record attendance for.";
-                return;
-            }
-
-            using var dialog = new AttendanceEditorDialog(
-                correction
-                    ? "Request attendance correction"
-                    : existing is null ? "Record attendance" : "Edit attendance",
-                correction
-                    ? "Reviewed entries are never edited directly. HR applies or rejects the change."
-                    : "Company-wide entry. Submit it for HR review once the times are final.",
-                _attendanceReviewOptions.Employees,
-                existing,
-                correction,
-                async (entry, reason) =>
-                {
-                    try
-                    {
-                        if (correction && existing is not null)
-                            await _payrollApi.RequestAttendanceCorrectionAsync(
-                                existing.Id, reason ?? string.Empty, entry);
-                        else if (existing is null)
-                            await _payrollApi.CreateAttendanceAsync(entry);
-                        else
-                            await _payrollApi.UpdateAttendanceAsync(existing.Id, entry);
-                        return null;
-                    }
-                    catch (Exception exception)
-                    {
-                        return exception.Message;
-                    }
-                });
-
-            if (dialog.ShowDialog(this) == DialogResult.OK)
-                await RefreshOwnerAttendanceAsync();
-        }
-        catch (Exception exception)
-        {
-            _attendanceReviewHint.Text = exception.Message;
-        }
     }
 
     private async Task RefreshOwnerPayrollAsync()
     {
         try
         {
-            var runs = await _payrollApi.GetPayrollRunsAsync(_payrollReviewStatus.SelectedItem?.ToString());
+            if (!_payrollReviewReady)
+            {
+                var context = await _payrollApi.GetPayrollContextAsync();
+                _payrollReviewReady = true;
+                _payrollReviewBranch.Items.Clear();
+                _payrollReviewBranch.Items.Add(new OwnerBranchOption(null, "All branches"));
+                foreach (var branch in context.Branches)
+                    _payrollReviewBranch.Items.Add(new OwnerBranchOption(branch.Id, branch.Name));
+                _payrollReviewBranch.SelectedIndex = 0;
+                foreach (var control in _payrollBranchFieldControls)
+                    control.Visible = context.BranchEnabled;
+            }
+
+            var runs = await _payrollApi.GetPayrollRunsAsync(
+                _payrollReviewStatus.SelectedItem?.ToString(),
+                branchId: (_payrollReviewBranch.SelectedItem as OwnerBranchOption)?.Id);
             _payrollReviewGrid.DataSource = null;
             _payrollReviewGrid.DataSource = runs;
 
             _payrollReviewHint.Text = runs.Count == 0
                 ? "No payroll runs for this filter."
-                : $"{runs.Count} run(s) · {runs.Count(run => run.Status == "ForApproval")} waiting for your decision · " +
+                : $"{runs.Count} payroll run(s) · " +
                   $"net {TenantCurrencyFormatter.Format(runs.Sum(run => run.NetTotal))}";
         }
         catch (Exception exception)
@@ -312,76 +237,11 @@ public sealed partial class TenantOwnerManagerForm
         }
     }
 
-    private async Task ApproveSelectedRunAsync()
-    {
-        if (SelectedOwnerRun() is not { } run)
-            return;
-
-        if (run.Status != "ForApproval")
-        {
-            _payrollReviewHint.Text = "Only a run waiting for approval can be approved.";
-            return;
-        }
-
-        using (var confirm = new ConfirmDialog(
-            "ThreadFlow",
-            "Approve payroll",
-            $"Approve {run.Number} with net pay {TenantCurrencyFormatter.Format(run.NetTotal)}? " +
-            "HR can then record the payment.",
-            "Approve"))
-        {
-            if (confirm.ShowDialog(this) != DialogResult.OK)
-                return;
-        }
-
-        try
-        {
-            await _payrollApi.DecidePayrollRunAsync(run.Id, approve: true, note: null);
-            await RefreshOwnerPayrollAsync();
-        }
-        catch (Exception exception)
-        {
-            _payrollReviewHint.Text = exception.Message;
-        }
-    }
-
-    private async Task ReturnSelectedRunAsync()
-    {
-        if (SelectedOwnerRun() is not { } run)
-            return;
-
-        if (run.Status != "ForApproval")
-        {
-            _payrollReviewHint.Text = "Only a run waiting for approval can be returned.";
-            return;
-        }
-
-        using var reason = new ReasonDialog(
-            "Return payroll run",
-            "Tell HR what to correct. The run goes back for recalculation.",
-            "Return run");
-        if (reason.ShowDialog(this) != DialogResult.OK)
-            return;
-
-        try
-        {
-            await _payrollApi.DecidePayrollRunAsync(run.Id, approve: false, reason.Reason);
-            await RefreshOwnerPayrollAsync();
-        }
-        catch (Exception exception)
-        {
-            _payrollReviewHint.Text = exception.Message;
-        }
-    }
-
     private PayrollRunRowDto? SelectedOwnerRun() =>
         _payrollReviewGrid.CurrentRow?.DataBoundItem as PayrollRunRowDto;
 
     private void UpdatePayrollReviewActions()
     {
-        var pending = SelectedOwnerRun()?.Status == "ForApproval";
-        _payrollApprove.Enabled = pending;
-        _payrollReturn.Enabled = pending;
         _payrollDetails.Enabled = SelectedOwnerRun() is not null;
     }
 

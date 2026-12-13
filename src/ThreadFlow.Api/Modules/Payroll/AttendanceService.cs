@@ -7,7 +7,12 @@ using ThreadFlow.Infrastructure.data.Tenant;
 namespace ThreadFlow.Api.Modules.Payroll;
 
 /// <summary>Who is calling and what they may do, resolved from the authenticated token.</summary>
-public sealed record PayrollActor(Guid? UserId, string Name, string Role)
+public sealed record PayrollActor(
+    Guid? UserId,
+    string Name,
+    string Role,
+    Guid? BranchId = null,
+    bool BranchEnabled = false)
 {
     public bool IsHr => string.Equals(Role, "HROfficer", StringComparison.OrdinalIgnoreCase);
     public bool IsPayroll => string.Equals(Role, "PayrollOfficer", StringComparison.OrdinalIgnoreCase);
@@ -16,15 +21,14 @@ public sealed record PayrollActor(Guid? UserId, string Name, string Role)
 }
 
 /// <summary>
-/// The attendance window a caller may see. A branch manager only ever gets their assigned branch;
-/// HR and the owner see the company (or a chosen branch for Tenant C).
+/// The attendance window a caller may see. HR is limited to its assigned branch in Tenant C;
+/// the Tenant Owner can read the whole company or choose a branch.
 /// </summary>
 public sealed record AttendanceAccess(
     bool BranchEnabled,
     bool CompanyWide,
     Guid? BranchId,
-    bool CanRecord,
-    bool CanReview)
+    bool CanRecord)
 {
     public bool AllowsBranch(Guid? branchId) =>
         CompanyWide || (BranchId is Guid own && branchId == own);
@@ -32,12 +36,11 @@ public sealed record AttendanceAccess(
 
 public sealed record AttendanceBranchOption(Guid Id, string Code, string Name);
 public sealed record AttendanceEmployeeOption(
-    Guid Id, string EmployeeNumber, string FullName, Guid? BranchId, string BranchName);
+    Guid Id, string EmployeeNumber, string FullName, Guid? BranchId, string BranchName, string AssignedSchedule);
 public sealed record AttendanceContext(
-    bool BranchEnabled, bool CanRecord, bool CanReview, string ScopeLabel, string BranchName);
+    bool BranchEnabled, bool CanRecord, string ScopeLabel, string BranchName);
 public sealed record AttendanceOptions(
     bool BranchEnabled,
-    bool CanReview,
     IReadOnlyList<AttendanceBranchOption> Branches,
     IReadOnlyList<AttendanceEmployeeOption> Employees,
     IReadOnlyList<string> Statuses,
@@ -131,7 +134,6 @@ public sealed class AttendanceService(TenantDbContext db)
         return new AttendanceContext(
             access.BranchEnabled,
             access.CanRecord,
-            access.CanReview,
             access.CompanyWide ? "Company-wide" : branchName,
             branchName);
     }
@@ -168,17 +170,28 @@ public sealed class AttendanceService(TenantDbContext db)
             .ToListAsync(cancellationToken);
 
         var names = await BranchNamesAsync(cancellationToken);
+        var employeeIds = rows.Select(row => row.Id).ToArray();
+        var today = DateTime.Today;
+        var currentAssignments = await db.EmployeeWorkSchedules.AsNoTracking()
+            .Where(schedule => employeeIds.Contains(schedule.EmployeeId) &&
+                schedule.EffectiveFrom <= today && (schedule.EffectiveTo == null || schedule.EffectiveTo >= today))
+            .OrderByDescending(schedule => schedule.EffectiveFrom)
+            .Select(schedule => new { schedule.EmployeeId, schedule.TemplateName })
+            .ToListAsync(cancellationToken);
+        var assignedScheduleByEmployee = currentAssignments
+            .GroupBy(schedule => schedule.EmployeeId)
+            .ToDictionary(group => group.Key, group => group.First().TemplateName);
 
         return new AttendanceOptions(
             access.BranchEnabled,
-            access.CanReview,
             branches,
             rows.Select(row => new AttendanceEmployeeOption(
                 row.Id,
                 row.EmployeeNumber,
                 $"{row.FirstName} {row.LastName}".Trim(),
                 row.BranchId,
-                row.BranchId is Guid id ? names.GetValueOrDefault(id, "Branch removed") : "Company"))
+                row.BranchId is Guid id ? names.GetValueOrDefault(id, "Branch removed") : "Company",
+                assignedScheduleByEmployee.GetValueOrDefault(row.Id, string.Empty)))
                 .ToList(),
             AttendanceStatuses.All,
             AttendanceTypes.All);
@@ -342,6 +355,7 @@ public sealed class AttendanceService(TenantDbContext db)
             EmployeeId = normalized.EmployeeId,
             BranchId = normalized.BranchId,
             WorkDate = normalized.WorkDate,
+            HoursWorked = WorkedHours(normalized.TimeIn, normalized.TimeOut, normalized.BreakMinutes),
             ScheduledStart = command.ScheduledStart,
             ScheduledEnd = command.ScheduledEnd,
             TimeIn = normalized.TimeIn,
@@ -408,6 +422,7 @@ public sealed class AttendanceService(TenantDbContext db)
         record.EmployeeId = normalized.EmployeeId;
         record.BranchId = normalized.BranchId;
         record.WorkDate = normalized.WorkDate;
+        record.HoursWorked = WorkedHours(normalized.TimeIn, normalized.TimeOut, normalized.BreakMinutes);
         record.ScheduledStart = command.ScheduledStart;
         record.ScheduledEnd = command.ScheduledEnd;
         record.TimeIn = normalized.TimeIn;
@@ -523,7 +538,7 @@ public sealed class AttendanceService(TenantDbContext db)
         PayrollActor actor,
         CancellationToken cancellationToken = default)
     {
-        if (!access.CanReview)
+        if (!access.CanRecord)
             throw new UnauthorizedAccessException("Only an HR Officer can review attendance.");
 
         var record = await LoadForWriteAsync(id, access, cancellationToken);
@@ -571,7 +586,7 @@ public sealed class AttendanceService(TenantDbContext db)
         PayrollActor actor,
         CancellationToken cancellationToken = default)
     {
-        if (!access.CanReview)
+        if (!access.CanRecord)
             throw new UnauthorizedAccessException("Only an HR Officer can lock attendance.");
 
         var record = await LoadForWriteAsync(id, access, cancellationToken);
@@ -677,7 +692,7 @@ public sealed class AttendanceService(TenantDbContext db)
         PayrollActor actor,
         CancellationToken cancellationToken = default)
     {
-        if (!access.CanReview)
+        if (!access.CanRecord)
             throw new UnauthorizedAccessException("Only an HR Officer can decide attendance corrections.");
 
         var correction = await db.AttendanceCorrections
@@ -908,10 +923,21 @@ public sealed class AttendanceService(TenantDbContext db)
 
     internal static decimal WorkedHours(AttendanceRecord record)
     {
+        if (record.HoursWorked > 0m)
+            return decimal.Round(record.HoursWorked, 2);
+
         if (record.TimeIn is not DateTime start || record.TimeOut is not DateTime end || end <= start)
             return 0m;
 
-        var minutes = (end - start).TotalMinutes - record.BreakMinutes;
+        return WorkedHours(start, end, record.BreakMinutes);
+    }
+
+    internal static decimal WorkedHours(DateTime? timeIn, DateTime? timeOut, int breakMinutes)
+    {
+        if (timeIn is not DateTime start || timeOut is not DateTime end || end <= start)
+            return 0m;
+
+        var minutes = (end - start).TotalMinutes - breakMinutes;
         return minutes <= 0 ? 0m : decimal.Round((decimal)minutes / 60m, 2);
     }
 

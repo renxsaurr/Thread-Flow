@@ -82,7 +82,6 @@ public sealed partial class BranchManagerForm : Form
     private enum WorkspacePage
     {
         Overview,
-        Attendance,
         Operations,
         SaleApprovals,
         Performance,
@@ -138,7 +137,6 @@ public sealed partial class BranchManagerForm : Form
     private readonly Label _statusHint = new();
 
     private readonly SidebarNavButton _navOverview = new("Overview", NavIcon.Overview);
-    private readonly SidebarNavButton _navAttendance = new("Attendance", NavIcon.Calendar);
     private readonly SidebarNavButton _navOperations = new("Order approvals", NavIcon.Requests);
     private readonly SidebarNavButton _navApprovals = new("Sale approvals", NavIcon.Approvals);
     private readonly SidebarNavButton _navPerformance = new("Branch performance", NavIcon.Performance);
@@ -457,7 +455,7 @@ public sealed partial class BranchManagerForm : Form
 
         var navItems = new[]
         {
-            _navOverview, _navAttendance, _navOperations, _navApprovals, _navPerformance, _navInventory
+            _navOverview, _navOperations, _navApprovals, _navPerformance, _navInventory
         };
         for (var i = 0; i < navItems.Length; i++)
         {
@@ -471,11 +469,6 @@ public sealed partial class BranchManagerForm : Form
         {
             ShowPage(WorkspacePage.Overview);
             await LoadOverviewAsync();
-        };
-        _navAttendance.Click += async (_, _) =>
-        {
-            ShowPage(WorkspacePage.Attendance);
-            await RefreshAttendanceAsync();
         };
         _navOperations.Click += async (_, _) =>
         {
@@ -512,7 +505,7 @@ public sealed partial class BranchManagerForm : Form
         _navLogout.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
 
         _sidebar.Controls.AddRange([
-            _navOverview, _navAttendance, _navOperations, _navApprovals, _navPerformance, _navInventory,
+            _navOverview, _navOperations, _navApprovals, _navPerformance, _navInventory,
             navDivider, _navLogout
         ]);
 
@@ -525,13 +518,13 @@ public sealed partial class BranchManagerForm : Form
     private void BuildPages()
     {
         BuildOverviewPage();
-        BuildAttendancePage();
         BuildOperationsPage();
         BuildSaleApprovalsPage();
         BuildPerformancePage();
         BuildInventoryReportsPage();
         _pageHost.Controls.AddRange([
-            _overviewPage, _attendancePage, _operationsPage, _approvalsPage, _performancePage, _inventoryPage
+            _overviewPage, _operationsPage, _approvalsPage,
+            _performancePage, _inventoryPage
         ]);
     }
 
@@ -1689,13 +1682,11 @@ public sealed partial class BranchManagerForm : Form
     {
         _page = page;
         _navOverview.Active = page == WorkspacePage.Overview;
-        _navAttendance.Active = page == WorkspacePage.Attendance;
         _navOperations.Active = page == WorkspacePage.Operations;
         _navApprovals.Active = page == WorkspacePage.SaleApprovals;
         _navPerformance.Active = page == WorkspacePage.Performance;
         _navInventory.Active = page == WorkspacePage.InventoryReports;
         _overviewPage.Visible = page == WorkspacePage.Overview;
-        _attendancePage.Visible = page == WorkspacePage.Attendance;
         _operationsPage.Visible = page == WorkspacePage.Operations;
         _approvalsPage.Visible = page == WorkspacePage.SaleApprovals;
         _performancePage.Visible = page == WorkspacePage.Performance;
@@ -1707,11 +1698,6 @@ public sealed partial class BranchManagerForm : Form
                 _title.Text = _branchName;
                 _subtitle.Text = "Today at a glance. Select a metric.";
                 _search.PlaceholderText = "Search";
-                break;
-            case WorkspacePage.Attendance:
-                _title.Text = "Attendance";
-                _subtitle.Text = $"Daily attendance for {_branchName} only.";
-                _search.PlaceholderText = "Search attendance";
                 break;
             case WorkspacePage.Operations:
                 _title.Text = "Order approvals";

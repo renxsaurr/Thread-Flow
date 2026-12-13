@@ -19,7 +19,8 @@ namespace ThreadFlow.Api.Controllers;
 [Route("api/hr")]
 public sealed class HumanResourcesController(
     EmployeeDirectoryService directory,
-    ICurrentTenantContext currentTenant) : ControllerBase
+    ICurrentTenantContext currentTenant,
+    TenantBranchAssignmentService branchAssignments) : ControllerBase
 {
     [HttpGet("context")]
     public ActionResult<WorkforceContext> GetContext() =>
@@ -29,24 +30,36 @@ public sealed class HumanResourcesController(
             TenantPlanFeatures.SupportsBranches(currentTenant.CompanySize)));
 
     [HttpGet("options")]
-    public async Task<ActionResult<WorkforceOptions>> GetOptions(CancellationToken cancellationToken) =>
-        Ok(await directory.GetOptionsAsync(BranchEnabled(), cancellationToken));
+    public async Task<ActionResult<WorkforceOptions>> GetOptions(CancellationToken cancellationToken)
+    {
+        var branchId = await HrBranchAsync(cancellationToken);
+        if (BranchEnabled() && branchId is null)
+            return BranchNotAssigned();
+        return Ok(await directory.GetOptionsAsync(BranchEnabled(), branchId, cancellationToken));
+    }
 
     [HttpGet("summary")]
-    public async Task<ActionResult<WorkforceSummary>> GetSummary(CancellationToken cancellationToken) =>
-        Ok(await directory.GetSummaryAsync(cancellationToken));
+    public async Task<ActionResult<WorkforceSummary>> GetSummary(CancellationToken cancellationToken)
+    {
+        var branchId = await HrBranchAsync(cancellationToken);
+        if (BranchEnabled() && branchId is null)
+            return BranchNotAssigned();
+        return Ok(await directory.GetSummaryAsync(branchId, cancellationToken));
+    }
 
     [HttpGet("employees")]
     public async Task<ActionResult<EmployeePage>> GetEmployees(
         [FromQuery] string? search,
         [FromQuery] string? status,
-        [FromQuery] Guid? branchId,
         [FromQuery] string? department,
         [FromQuery] bool unassignedDepartment,
         [FromQuery] int? page,
         [FromQuery] int? pageSize,
         CancellationToken cancellationToken)
     {
+        var branchId = await HrBranchAsync(cancellationToken);
+        if (BranchEnabled() && branchId is null)
+            return BranchNotAssigned();
         var query = new EmployeeDirectoryQuery(
             search,
             status,
@@ -64,7 +77,12 @@ public sealed class HumanResourcesController(
         Guid id,
         CancellationToken cancellationToken)
     {
+        var branchId = await HrBranchAsync(cancellationToken);
+        if (BranchEnabled() && branchId is null)
+            return BranchNotAssigned();
         var employee = await directory.GetAsync(id, cancellationToken);
+        if (employee is not null && BranchEnabled() && employee.BranchId != branchId)
+            return NotFound(new { error = "The employee record does not exist in your branch." });
         return employee is null
             ? NotFound(new { error = "The employee record does not exist." })
             : Ok(employee);
@@ -75,6 +93,12 @@ public sealed class HumanResourcesController(
         Guid id,
         CancellationToken cancellationToken)
     {
+        var branchId = await HrBranchAsync(cancellationToken);
+        if (BranchEnabled() && branchId is null)
+            return BranchNotAssigned();
+        var employee = await directory.GetAsync(id, cancellationToken);
+        if (employee is null || (BranchEnabled() && employee.BranchId != branchId))
+            return NotFound(new { error = "The employee record does not exist in your branch." });
         try
         {
             return Ok(await directory.GetHistoryAsync(id, cancellationToken));
@@ -90,9 +114,13 @@ public sealed class HumanResourcesController(
         [FromBody] SaveEmployeeCommand command,
         CancellationToken cancellationToken)
     {
+        var branchId = await HrBranchAsync(cancellationToken);
+        if (BranchEnabled() && branchId is null)
+            return BranchNotAssigned();
         try
         {
-            var created = await directory.CreateAsync(command, BranchEnabled(), Actor(), cancellationToken);
+            var created = await directory.CreateAsync(
+                command with { BranchId = BranchEnabled() ? branchId : null }, BranchEnabled(), Actor(), cancellationToken);
             return CreatedAtAction(nameof(GetEmployee), new { id = created.Id }, created);
         }
         catch (EmployeeNumberConflictException exception)
@@ -111,9 +139,16 @@ public sealed class HumanResourcesController(
         [FromBody] SaveEmployeeCommand command,
         CancellationToken cancellationToken)
     {
+        var branchId = await HrBranchAsync(cancellationToken);
+        if (BranchEnabled() && branchId is null)
+            return BranchNotAssigned();
+        var employee = await directory.GetAsync(id, cancellationToken);
+        if (employee is null || (BranchEnabled() && employee.BranchId != branchId))
+            return NotFound(new { error = "The employee record does not exist in your branch." });
         try
         {
-            return Ok(await directory.UpdateAsync(id, command, BranchEnabled(), Actor(), cancellationToken));
+            return Ok(await directory.UpdateAsync(id,
+                command with { BranchId = BranchEnabled() ? branchId : null }, BranchEnabled(), Actor(), cancellationToken));
         }
         catch (EmployeeNumberConflictException exception)
         {
@@ -132,6 +167,12 @@ public sealed class HumanResourcesController(
         [FromBody] SetEmployeeStatusRequest request,
         CancellationToken cancellationToken)
     {
+        var branchId = await HrBranchAsync(cancellationToken);
+        if (BranchEnabled() && branchId is null)
+            return BranchNotAssigned();
+        var employee = await directory.GetAsync(id, cancellationToken);
+        if (employee is null || (BranchEnabled() && employee.BranchId != branchId))
+            return NotFound(new { error = "The employee record does not exist in your branch." });
         try
         {
             return Ok(await directory.SetStatusAsync(
@@ -145,6 +186,16 @@ public sealed class HumanResourcesController(
 
     private bool BranchEnabled() =>
         TenantPlanFeatures.SupportsBranches(currentTenant.CompanySize);
+
+    private Task<Guid?> HrBranchAsync(CancellationToken cancellationToken) =>
+        BranchEnabled()
+            ? branchAssignments.GetAssignedBranchIdAsync(User, cancellationToken)
+            : Task.FromResult<Guid?>(null);
+
+    private ObjectResult BranchNotAssigned() => Conflict(new
+    {
+        error = "Your HR account has no branch assignment. Ask the Tenant Admin to assign you to a branch."
+    });
 
     private WorkforceActor Actor() => new(
         Guid.TryParse(User.FindFirst("sub")?.Value, out var userId) ? userId : null,

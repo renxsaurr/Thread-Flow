@@ -80,6 +80,7 @@ public static class EmployeeAuditEventTypes
     public const string Updated = "Updated";
     public const string StatusChanged = "StatusChanged";
     public const string CompensationChanged = "CompensationChanged";
+    public const string ScheduleChanged = "ScheduleChanged";
 }
 
 /// <summary>

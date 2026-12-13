@@ -6,15 +6,15 @@ using ThreadFlow.WinForms.Theme.Colors;
 namespace ThreadFlow.WinForms;
 
 /// <summary>
-/// Company-level payroll setup: the working-days and paid-leave policy, the release rule and the
-/// note shown on every run. None of these are legal values; they are the company's own choices.
+/// Company-level payroll setup: pay frequency, paid-leave treatment, release rule and the note
+/// shown on every run. Scheduled workdays come from each employee's assigned work schedule.
 /// </summary>
 internal sealed class PayrollSettingsDialog : Form
 {
     private const int DialogWidth = 600;
 
     private readonly ComboBox _frequency = new SelectBox();
-    private readonly TextBox _workingDays = new();
+    private readonly int _legacyWorkingDaysPerMonth;
     private readonly ComboBox _paidLeave = new SelectBox();
     private readonly TextBox _offset = new();
     private readonly TextBox _note = new() { Multiline = true, ScrollBars = ScrollBars.Vertical };
@@ -38,14 +38,18 @@ internal sealed class PayrollSettingsDialog : Form
 
         _frequency.Items.AddRange(["Monthly", "Semi-monthly"]);
         _frequency.SelectedItem = settings.PayFrequency;
-        _workingDays.Text = settings.WorkingDaysPerMonth.ToString(CultureInfo.InvariantCulture);
+        _legacyWorkingDaysPerMonth = settings.WorkingDaysPerMonth;
         _paidLeave.Items.AddRange(["Paid", "Unpaid"]);
         _paidLeave.SelectedIndex = settings.PaidLeaveEnabled ? 0 : 1;
         _offset.Text = settings.PayDateOffsetDays.ToString(CultureInfo.InvariantCulture);
         _note.Text = settings.PolicyNote;
 
         AddField("Pay frequency", _frequency, pad, bodyTop, columnWidth);
-        AddField("Working days per month (policy)", _workingDays, pad + columnWidth + 16, bodyTop, columnWidth);
+        var frequencyHint = PayrollUi.Muted(
+            "Monthly salary is split by this frequency. Semi-monthly rates are per run; assigned work schedules determine scheduled days.");
+        frequencyHint.Location = new Point(pad + columnWidth + 16, bodyTop + 22);
+        frequencyHint.Size = new Size(columnWidth, 42);
+        frequencyHint.AutoSize = false;
 
         AddField("Approved leave", _paidLeave, pad, bodyTop + 78, columnWidth);
         AddField("Pay date offset (days after period end)", _offset, pad + columnWidth + 16, bodyTop + 78, columnWidth);
@@ -87,7 +91,7 @@ internal sealed class PayrollSettingsDialog : Form
                 "Payroll settings",
                 "Company policy, effective-dated rules and pay dates. No legal rates are stored here.",
                 DialogWidth),
-            noteCaption, noteField, _error, save, cancel,
+            frequencyHint, noteCaption, noteField, _error, save, cancel,
             DialogChrome.CreateDivider(DialogWidth, buttonTop - 28)
         ]);
 
@@ -113,12 +117,6 @@ internal sealed class PayrollSettingsDialog : Form
     {
         _error.Text = string.Empty;
 
-        if (!int.TryParse(_workingDays.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var days))
-        {
-            _error.Text = "Enter the working days per month as a whole number.";
-            return;
-        }
-
         if (!int.TryParse(_offset.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var offset))
         {
             _error.Text = "Enter the pay date offset in whole days.";
@@ -127,7 +125,7 @@ internal sealed class PayrollSettingsDialog : Form
 
         var failure = await _saveAsync(new SavePayrollSettingsDto(
             _frequency.SelectedItem?.ToString() ?? "Monthly",
-            days,
+            _legacyWorkingDaysPerMonth,
             _paidLeave.SelectedIndex == 0,
             offset,
             _note.Text.Trim()));

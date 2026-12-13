@@ -81,6 +81,7 @@ public sealed partial class HumanResourcesForm : Form
     {
         Overview,
         Employees,
+        Schedules,
         Attendance,
         Payroll,
         PayEmployees
@@ -90,6 +91,7 @@ public sealed partial class HumanResourcesForm : Form
     {
         Overview,
         People,
+        Clock,
         Calendar,
         Wallet,
         LogOut
@@ -115,7 +117,7 @@ public sealed partial class HumanResourcesForm : Form
 
     private readonly SidebarNavButton _navOverview = new("Overview", NavIcon.Overview);
     private readonly SidebarNavButton _navEmployees = new("Employee directory", NavIcon.People);
-    private readonly SidebarNavButton _navAttendance = new("Attendance & timesheets", NavIcon.Calendar);
+    private readonly SidebarNavButton _navAttendance = new("Attendance", NavIcon.Calendar);
     private readonly SidebarNavButton _navPayroll = new("Payroll", NavIcon.Wallet);
     private readonly SidebarNavButton _navPayEmployees = new("Employees & pay", NavIcon.People);
     private readonly SidebarNavButton _navLogout = new("Log out", NavIcon.LogOut);
@@ -195,9 +197,6 @@ public sealed partial class HumanResourcesForm : Form
         _statusFrame = new FieldFrame(_statusFilter);
         _departmentFrame = new FieldFrame(_departmentFilter);
         _branchFrame = new FieldFrame(_branchFilter);
-        _attendanceEmployeeFrame = new FieldFrame(_attendanceEmployee);
-        _attendanceBranchFrame = new FieldFrame(_attendanceBranch);
-        _attendanceStatusFrame = new FieldFrame(_attendanceStatus);
         _payrollStatusFrame = new FieldFrame(_payrollStatus);
 
         BuildForm();
@@ -404,7 +403,7 @@ public sealed partial class HumanResourcesForm : Form
 
         var navItems = _payrollWorkspace
             ? new[] { _navPayroll, _navPayEmployees }
-            : new[] { _navOverview, _navEmployees, _navAttendance };
+            : new[] { _navOverview, _navEmployees, _navSchedules, _navAttendance };
         for (var i = 0; i < navItems.Length; i++)
         {
             var item = navItems[i];
@@ -434,6 +433,11 @@ public sealed partial class HumanResourcesForm : Form
                 await RefreshAsync(announce: false);
             };
             _navEmployees.Click += (_, _) => ShowPage(WorkspacePage.Employees);
+            _navSchedules.Click += async (_, _) =>
+            {
+                ShowPage(WorkspacePage.Schedules);
+                await RefreshWorkSchedulesAsync();
+            };
             _navAttendance.Click += async (_, _) =>
             {
                 ShowPage(WorkspacePage.Attendance);
@@ -475,8 +479,9 @@ public sealed partial class HumanResourcesForm : Form
 
         BuildOverviewPage();
         BuildEmployeesPage();
+        BuildWorkSchedulesPage();
         BuildAttendancePage();
-        _pageHost.Controls.AddRange([_overviewPage, _employeesPage, _attendancePage]);
+        _pageHost.Controls.AddRange([_overviewPage, _employeesPage, _schedulesPage, _attendancePage]);
     }
 
     private void BuildOverviewPage()
@@ -1200,7 +1205,7 @@ public sealed partial class HumanResourcesForm : Form
             "Employee records are separate from login accounts.",
             _options,
             existing: null,
-            command => SaveEmployeeAsync(command));
+            saveAsync: command => SaveEmployeeAsync(command));
         if (dialog.ShowDialog(this) != DialogResult.OK)
             return;
 
@@ -1227,7 +1232,7 @@ public sealed partial class HumanResourcesForm : Form
             $"{employee.EmployeeNumber} · {employee.FullName}",
             _options,
             employee,
-            command => SaveEmployeeAsync(command, employee.Id));
+            saveAsync: command => SaveEmployeeAsync(command, employee.Id));
         if (dialog.ShowDialog(this) != DialogResult.OK)
             return;
 
@@ -1353,11 +1358,13 @@ public sealed partial class HumanResourcesForm : Form
         _page = page;
         _navOverview.Active = page == WorkspacePage.Overview;
         _navEmployees.Active = page == WorkspacePage.Employees;
+        _navSchedules.Active = page == WorkspacePage.Schedules;
         _navAttendance.Active = page == WorkspacePage.Attendance;
         _navPayroll.Active = page == WorkspacePage.Payroll;
         _navPayEmployees.Active = page == WorkspacePage.PayEmployees;
         _overviewPage.Visible = page == WorkspacePage.Overview;
         _employeesPage.Visible = page == WorkspacePage.Employees;
+        _schedulesPage.Visible = page == WorkspacePage.Schedules;
         _attendancePage.Visible = page == WorkspacePage.Attendance;
         _payrollPage.Visible = page == WorkspacePage.Payroll;
         _payEmployeesPage.Visible = page == WorkspacePage.PayEmployees;
@@ -1371,11 +1378,16 @@ public sealed partial class HumanResourcesForm : Form
                     : "Headcount at a glance.";
                 _search.PlaceholderText = "Search the workforce";
                 break;
+            case WorkspacePage.Schedules:
+                _title.Text = "Work schedules";
+                _subtitle.Text = "Define working hours once and assign them to any number of employees.";
+                _search.PlaceholderText = "Search work schedules";
+                break;
             case WorkspacePage.Attendance:
-                _title.Text = "Attendance & timesheets";
+                _title.Text = "Attendance";
                 _subtitle.Text = _branchEnabled
-                    ? "Review, return and lock daily attendance across every branch."
-                    : "Review, return and lock daily attendance for the company.";
+                    ? "Record daily attendance and actual hours for your assigned branch."
+                    : "Record daily attendance and actual hours for the company.";
                 _search.PlaceholderText = "Search attendance";
                 break;
             case WorkspacePage.Payroll:

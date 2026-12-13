@@ -142,6 +142,8 @@ builder.Services.AddScoped<RetentionActionService>();
 builder.Services.AddScoped<GetSalesCatalog>();
 builder.Services.AddScoped<EmployeeDirectoryService>();
 builder.Services.AddScoped<ThreadFlow.Api.Modules.Payroll.AttendanceService>();
+builder.Services.AddScoped<ThreadFlow.Api.Modules.Payroll.WorkScheduleService>();
+builder.Services.AddScoped<ThreadFlow.Api.Modules.Payroll.AttendanceRosterService>();
 builder.Services.AddScoped<ThreadFlow.Api.Modules.Payroll.PayrollService>();
 builder.Services.AddScoped<ITenantDatabaseProvisioner, TenantDatabaseProvisioner>();
 

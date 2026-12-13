@@ -87,6 +87,12 @@ public sealed class AttendanceRecord
 
     public DateTime WorkDate { get; set; }
 
+    /// <summary>Selected reusable schedule name, copied onto the attendance record for history.</summary>
+    public string WorkScheduleName { get; set; } = string.Empty;
+
+    /// <summary>Actual hours entered by HR; avoids requiring clock-in/out hardware or manual times.</summary>
+    public decimal HoursWorked { get; set; }
+
     /// <summary>The rostered shift, used to spot exceptions; both may be empty.</summary>
     public TimeSpan? ScheduledStart { get; set; }
     public TimeSpan? ScheduledEnd { get; set; }

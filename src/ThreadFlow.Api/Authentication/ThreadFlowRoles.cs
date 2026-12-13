@@ -34,5 +34,7 @@ public static class ThreadFlowRoles
         string.Equals(role, CustomerServiceAgent, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(role, InventoryPurchasingStaff, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(role, Manufacturing, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(role, HROfficer, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(role, PayrollOfficer, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(role, BranchManager, StringComparison.OrdinalIgnoreCase);
 }

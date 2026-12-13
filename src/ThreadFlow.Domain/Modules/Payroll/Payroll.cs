@@ -1,8 +1,8 @@
 namespace ThreadFlow.Domain.Modules.Payroll;
 
 /// <summary>
-/// Company-level payroll setup. These are policy choices, not statutory values: working days are
-/// used to turn a monthly rate into a daily one, and the pay date is the agreed release day.
+/// Company-level payroll setup. These are policy choices, not statutory values. Assigned employee
+/// work schedules determine scheduled days; pay frequency determines the amount per payroll run.
 /// </summary>
 public sealed class PayrollSettings
 {
@@ -12,8 +12,8 @@ public sealed class PayrollSettings
     public string PayFrequency { get; set; } = "Monthly";
 
     /// <summary>
-    /// Policy figure used to prorate a monthly rate. It is deliberately configurable because it
-    /// is a company rule, not a legal constant.
+    /// Legacy compatibility value retained for existing settings records and API clients. Current
+    /// payroll calculations use each employee's effective-dated work schedule instead.
     /// </summary>
     public int WorkingDaysPerMonth { get; set; } = 22;
 
@@ -139,16 +139,22 @@ public static class PayrollRunStatuses
     public const string ForApproval = "ForApproval";
     public const string Returned = "Returned";
     public const string Approved = "Approved";
+    public const string Finalized = "Finalized";
     public const string Paid = "Paid";
     public const string Closed = "Closed";
 
     public static readonly IReadOnlyList<string> All =
-        [Draft, ForApproval, Returned, Approved, Paid, Closed];
+        [Draft, ForApproval, Returned, Approved, Finalized, Paid, Closed];
 
-    /// <summary>Draft and Returned runs can be recalculated by HR.</summary>
+    /// <summary>Draft and Returned runs can be recalculated by the Payroll Officer.</summary>
     public static bool IsEditable(string? value) =>
         string.Equals(value, Draft, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(value, Returned, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>New finalized runs and previously owner-approved runs can proceed to payment.</summary>
+    public static bool IsFinalized(string? value) =>
+        string.Equals(value, Finalized, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(value, Approved, StringComparison.OrdinalIgnoreCase);
 }
 
 public static class PayrollRunScopes
@@ -165,6 +171,7 @@ public static class PayrollAuditEventTypes
     public const string Calculated = "Calculated";
     public const string Submitted = "Submitted";
     public const string Approved = "Approved";
+    public const string Finalized = "Finalized";
     public const string Returned = "Returned";
     public const string PaymentRecorded = "PaymentRecorded";
     public const string Closed = "Closed";

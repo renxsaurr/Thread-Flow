@@ -203,7 +203,7 @@ public sealed record PayslipRow(
 
 /// <summary>
 /// Payroll settings, components, effective-dated pay and payroll runs. The Payroll Officer owns
-/// preparation, payment and closure; the Tenant Owner only approves or returns. Every calculation
+/// preparation, finalization, payment and closure; the Tenant Owner has read-only reports. Every calculation
 /// stores the inputs and rule versions it used, nothing is hard-coded as a statutory value, and no
 /// request carries a tenant id because the tenant database already isolates one company.
 /// </summary>
@@ -213,8 +213,11 @@ public sealed class PayrollService(TenantDbContext db)
 
     // ---- Settings ---------------------------------------------------------------------------
 
-    public async Task<PayrollSettingsDto> GetSettingsAsync(CancellationToken cancellationToken = default)
+    public async Task<PayrollSettingsDto> GetSettingsAsync(
+        PayrollActor actor,
+        CancellationToken cancellationToken = default)
     {
+        RequireAssignedBranch(actor);
         var settings = await EnsureSettingsAsync(cancellationToken);
         return ToSettings(settings);
     }
@@ -226,6 +229,7 @@ public sealed class PayrollService(TenantDbContext db)
     {
         if (!actor.IsPayroll)
             throw new UnauthorizedAccessException("Only a Payroll Officer can change payroll settings.");
+        RequireAssignedBranch(actor);
 
         var settings = await EnsureSettingsAsync(cancellationToken);
 
@@ -255,8 +259,10 @@ public sealed class PayrollService(TenantDbContext db)
     }
 
     public async Task<IReadOnlyList<PayComponentDto>> GetComponentsAsync(
+        PayrollActor actor,
         CancellationToken cancellationToken = default)
     {
+        RequireAssignedBranch(actor);
         var components = await db.PayComponents.AsNoTracking()
             .OrderBy(component => component.SortOrder)
             .ThenBy(component => component.Name)
@@ -294,6 +300,7 @@ public sealed class PayrollService(TenantDbContext db)
     {
         if (!actor.IsPayroll)
             throw new UnauthorizedAccessException("Only a Payroll Officer can configure pay components.");
+        RequireAssignedBranch(actor);
 
         var code = command.Code?.Trim().ToUpperInvariant() ?? string.Empty;
         if (code.Length is 0 or > 32)
@@ -337,7 +344,7 @@ public sealed class PayrollService(TenantDbContext db)
 
         await db.SaveChangesAsync(cancellationToken);
 
-        var all = await GetComponentsAsync(cancellationToken);
+        var all = await GetComponentsAsync(actor, cancellationToken);
         return all.Single(item => item.Id == component.Id);
     }
 
@@ -349,6 +356,7 @@ public sealed class PayrollService(TenantDbContext db)
     {
         if (!actor.IsPayroll)
             throw new UnauthorizedAccessException("Only a Payroll Officer can configure pay rules.");
+        RequireAssignedBranch(actor);
 
         var component = await db.PayComponents
             .SingleOrDefaultAsync(item => item.Id == componentId, cancellationToken)
@@ -368,18 +376,23 @@ public sealed class PayrollService(TenantDbContext db)
         db.PayComponentRates.Add(newRate);
         await db.SaveChangesAsync(cancellationToken);
 
-        var all = await GetComponentsAsync(cancellationToken);
+        var all = await GetComponentsAsync(actor, cancellationToken);
         return all.Single(item => item.Id == component.Id);
     }
 
     // ---- Employee pay list ------------------------------------------------------------------
 
-    /// <summary>Company-wide employee list for pay setup; the Payroll Officer works across branches.</summary>
+    /// <summary>Employee pay setup, narrowed to the Payroll Officer's assigned branch when scoped.</summary>
     public async Task<IReadOnlyList<PayrollEmployeeRow>> GetEmployeesAsync(
         string? search,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        PayrollActor? actor = null)
     {
+        if (actor is not null)
+            RequireAssignedBranch(actor);
         var employees = db.Employees.AsNoTracking().AsQueryable();
+        if (actor?.BranchId is Guid branchScope)
+            employees = employees.Where(employee => employee.BranchId == branchScope);
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim();
@@ -424,12 +437,10 @@ public sealed class PayrollService(TenantDbContext db)
 
     public async Task<IReadOnlyList<CompensationHistoryRow>> GetCompensationHistoryAsync(
         Guid employeeId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        PayrollActor? actor = null)
     {
-        var exists = await db.Employees.AsNoTracking()
-            .AnyAsync(employee => employee.Id == employeeId, cancellationToken);
-        if (!exists)
-            throw new ArgumentException("The employee record does not exist.");
+        await RequireEmployeeScopeAsync(employeeId, actor, cancellationToken);
 
         await EnsureCompensationHistoryAsync(employeeId, null, cancellationToken);
 
@@ -460,13 +471,14 @@ public sealed class PayrollService(TenantDbContext db)
         var employee = await db.Employees
             .SingleOrDefaultAsync(item => item.Id == employeeId, cancellationToken)
             ?? throw new ArgumentException("The employee record does not exist.");
+        await RequireEmployeeScopeAsync(employeeId, actor, cancellationToken);
 
         var basis = PayBasisOptions.Normalize(command.PayBasis);
-        decimal? rate = command.PayRate;
-        if (rate is < 0 or > MaxRate)
-            throw new ArgumentException("The pay rate must be between 0 and 100,000,000.");
-        if (rate is decimal value)
-            rate = decimal.Round(value, 2);
+        if (command.PayRate is not decimal submittedRate || submittedRate > MaxRate)
+            throw new ArgumentException("Enter a positive pay rate no greater than 100,000,000.");
+        var rate = decimal.Round(submittedRate, 2);
+        if (rate <= 0m)
+            throw new ArgumentException("Enter a positive pay rate no greater than 100,000,000.");
 
         var effectiveFrom = (command.EffectiveFrom ?? DateTime.UtcNow).Date;
         if (effectiveFrom < employee.HireDate.Date)
@@ -493,12 +505,19 @@ public sealed class PayrollService(TenantDbContext db)
             row.EffectiveTo = effectiveFrom.AddDays(-1);
         }
 
+        var nextEffectiveFrom = await db.EmployeeCompensationHistories
+            .Where(row => row.EmployeeId == employeeId && row.EffectiveFrom > effectiveFrom)
+            .OrderBy(row => row.EffectiveFrom)
+            .Select(row => (DateTime?)row.EffectiveFrom)
+            .FirstOrDefaultAsync(cancellationToken);
+
         db.EmployeeCompensationHistories.Add(new EmployeeCompensationHistory
         {
             EmployeeId = employeeId,
             PayBasis = basis,
             PayRate = rate,
             EffectiveFrom = effectiveFrom,
+            EffectiveTo = nextEffectiveFrom?.Date.AddDays(-1),
             Note = note,
             CreatedAtUtc = DateTime.UtcNow,
             CreatedBy = Actor(actor)
@@ -518,7 +537,7 @@ public sealed class PayrollService(TenantDbContext db)
         }
 
         await db.SaveChangesAsync(cancellationToken);
-        return await GetCompensationHistoryAsync(employeeId, cancellationToken);
+        return await GetCompensationHistoryAsync(employeeId, cancellationToken, actor);
     }
 
     /// <summary>
@@ -600,28 +619,41 @@ public sealed class PayrollService(TenantDbContext db)
         PayrollActor actor,
         CancellationToken cancellationToken = default)
     {
+        RequireAssignedBranch(actor);
         var branches = branchEnabled
             ? await db.Branches.AsNoTracking()
-                .Where(branch => branch.IsActive)
+                .Where(branch => branch.IsActive && (actor.BranchId == null || branch.Id == actor.BranchId))
                 .OrderBy(branch => branch.Name)
                 .Select(branch => new PayrollBranchOption(branch.Id, branch.Code, branch.Name))
                 .ToListAsync(cancellationToken)
             : [];
 
-        var settings = await EnsureSettingsAsync(cancellationToken);
+        var policyNote = actor.IsPayroll
+            ? (await EnsureSettingsAsync(cancellationToken)).PolicyNote
+            : await db.PayrollSettings.AsNoTracking()
+                .Select(settings => settings.PolicyNote)
+                .FirstOrDefaultAsync(cancellationToken) ?? string.Empty;
         return new PayrollContext(
             branchEnabled,
             actor.IsPayroll,
-            actor.IsOwner,
+            false,
             branches,
-            settings.PolicyNote);
+            policyNote);
     }
 
     public async Task<IReadOnlyList<PayrollRunRow>> GetRunsAsync(
         string? status,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        PayrollActor? actor = null,
+        Guid? selectedBranchId = null)
     {
+        if (actor is not null)
+            RequireAssignedBranch(actor);
         var runs = db.PayrollRuns.AsNoTracking().AsQueryable();
+        if (actor?.IsPayroll == true && actor.BranchId is Guid ownBranch)
+            runs = runs.Where(run => run.BranchId == ownBranch);
+        else if (actor?.IsOwner == true && selectedBranchId is Guid selectedBranch)
+            runs = runs.Where(run => run.BranchId == selectedBranch);
         if (!string.IsNullOrWhiteSpace(status) && PayrollRunStatuses.All.Contains(status.Trim(), StringComparer.OrdinalIgnoreCase))
         {
             var wanted = status.Trim();
@@ -650,6 +682,7 @@ public sealed class PayrollService(TenantDbContext db)
             .SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
         if (run is null)
             return null;
+        EnsureRunScope(run, actor);
 
         var branchName = run.BranchId is Guid branchId
             ? await db.Branches.AsNoTracking()
@@ -762,7 +795,19 @@ public sealed class PayrollService(TenantDbContext db)
             ?? PayrollRunScopes.Company;
 
         Guid? branchId = null;
-        if (branchEnabled && scope == PayrollRunScopes.Branch)
+        if (branchEnabled && actor.BranchId is Guid assignedBranch)
+        {
+            if (!await db.Branches.AsNoTracking().AnyAsync(
+                    branch => branch.Id == assignedBranch && branch.IsActive, cancellationToken))
+                throw new UnauthorizedAccessException("The Payroll Officer branch assignment is no longer active.");
+            branchId = assignedBranch;
+            scope = PayrollRunScopes.Branch;
+        }
+        else if (branchEnabled && actor.BranchId is null)
+        {
+            throw new UnauthorizedAccessException("A Payroll Officer must be assigned to a branch in this tenant.");
+        }
+        else if (branchEnabled && scope == PayrollRunScopes.Branch)
         {
             if (command.BranchId is not Guid selected ||
                 !await db.Branches.AsNoTracking().AnyAsync(
@@ -849,6 +894,7 @@ public sealed class PayrollService(TenantDbContext db)
         var run = await db.PayrollRuns
             .SingleOrDefaultAsync(item => item.Id == runId, cancellationToken)
             ?? throw new ArgumentException("The payroll run does not exist.");
+        EnsureRunScope(run, actor);
 
         if (!PayrollRunStatuses.IsEditable(run.Status))
             throw new InvalidOperationException("Only draft or returned runs can be recalculated.");
@@ -883,6 +929,12 @@ public sealed class PayrollService(TenantDbContext db)
             .Where(row => row.EffectiveFrom <= run.PeriodEnd &&
                 (row.EffectiveTo == null || row.EffectiveTo >= run.PeriodStart))
             .ToListAsync(cancellationToken);
+        var employeeIds = employees.Select(employee => employee.Id).ToArray();
+        var schedules = await db.EmployeeWorkSchedules.AsNoTracking()
+            .Where(schedule => employeeIds.Contains(schedule.EmployeeId) &&
+                schedule.EffectiveFrom <= run.PeriodEnd &&
+                (schedule.EffectiveTo == null || schedule.EffectiveTo >= run.PeriodStart))
+            .ToListAsync(cancellationToken);
         var attendance = await db.AttendanceRecords.AsNoTracking()
             .Where(record => record.WorkDate >= run.PeriodStart && record.WorkDate <= run.PeriodEnd)
             .ToListAsync(cancellationToken);
@@ -906,6 +958,7 @@ public sealed class PayrollService(TenantDbContext db)
                 settings,
                 components,
                 compensation.Where(row => row.EmployeeId == employee.Id).ToList(),
+                schedules.Where(schedule => schedule.EmployeeId == employee.Id).ToList(),
                 attendance.Where(record => record.EmployeeId == employee.Id).ToList(),
                 correctionByRecord,
                 branchNames);
@@ -954,11 +1007,12 @@ public sealed class PayrollService(TenantDbContext db)
         CancellationToken cancellationToken = default)
     {
         if (!actor.IsPayroll)
-            throw new UnauthorizedAccessException("Only a Payroll Officer can submit payroll runs.");
+            throw new UnauthorizedAccessException("Only a Payroll Officer can finalize payroll runs.");
 
         var run = await db.PayrollRuns
             .SingleOrDefaultAsync(item => item.Id == runId, cancellationToken)
             ?? throw new ArgumentException("The payroll run does not exist.");
+        EnsureRunScope(run, actor);
 
         if (!PayrollRunStatuses.IsEditable(run.Status))
             throw new InvalidOperationException("Only draft or returned runs can be submitted.");
@@ -980,7 +1034,7 @@ public sealed class PayrollService(TenantDbContext db)
         }
 
         var now = DateTime.UtcNow;
-        run.Status = PayrollRunStatuses.ForApproval;
+        run.Status = PayrollRunStatuses.Finalized;
         run.SubmittedByUserId = actor.UserId;
         run.SubmittedBy = Actor(actor);
         run.SubmittedAtUtc = now;
@@ -1001,55 +1055,8 @@ public sealed class PayrollService(TenantDbContext db)
         db.PayrollRunEvents.Add(new PayrollRunEvent
         {
             RunId = run.Id,
-            EventType = PayrollAuditEventTypes.Submitted,
-            Summary = $"Submitted for approval with {employees.Count} employee(s).",
-            ActorUserId = actor.UserId,
-            Actor = Actor(actor),
-            OccurredAtUtc = now
-        });
-
-        await SaveAsync(cancellationToken);
-        return await GetRunAsync(run.Id, actor, cancellationToken)
-            ?? throw new InvalidOperationException("The payroll run could not be read back.");
-    }
-
-    public async Task<PayrollRunDetail> DecideRunAsync(
-        Guid runId,
-        bool approve,
-        string? note,
-        PayrollActor actor,
-        CancellationToken cancellationToken = default)
-    {
-        if (!actor.IsOwner)
-            throw new UnauthorizedAccessException("Only the Tenant Owner can approve payroll runs.");
-
-        var run = await db.PayrollRuns
-            .SingleOrDefaultAsync(item => item.Id == runId, cancellationToken)
-            ?? throw new ArgumentException("The payroll run does not exist.");
-
-        if (!string.Equals(run.Status, PayrollRunStatuses.ForApproval, StringComparison.Ordinal))
-            throw new InvalidOperationException("Only a run waiting for approval can be decided.");
-
-        var decision = note?.Trim() ?? string.Empty;
-        if (decision.Length > 1000)
-            throw new ArgumentException("The decision note must be 1000 characters or fewer.");
-        if (!approve && decision.Length == 0)
-            throw new ArgumentException("Enter the reason for returning this run to HR.");
-
-        var now = DateTime.UtcNow;
-        run.Status = approve ? PayrollRunStatuses.Approved : PayrollRunStatuses.Returned;
-        run.DecidedByUserId = actor.UserId;
-        run.DecidedBy = Actor(actor);
-        run.DecidedAtUtc = now;
-        run.DecisionNote = decision;
-        run.UpdatedAtUtc = now;
-
-        db.PayrollRunEvents.Add(new PayrollRunEvent
-        {
-            RunId = run.Id,
-            EventType = approve ? PayrollAuditEventTypes.Approved : PayrollAuditEventTypes.Returned,
-            Summary = approve ? "Run approved." : "Run returned to HR for correction.",
-            Note = decision,
+            EventType = PayrollAuditEventTypes.Finalized,
+            Summary = $"Payroll finalized by the Payroll Officer with {employees.Count} employee(s).",
             ActorUserId = actor.UserId,
             Actor = Actor(actor),
             OccurredAtUtc = now
@@ -1072,9 +1079,10 @@ public sealed class PayrollService(TenantDbContext db)
         var run = await db.PayrollRuns
             .SingleOrDefaultAsync(item => item.Id == runId, cancellationToken)
             ?? throw new ArgumentException("The payroll run does not exist.");
+        EnsureRunScope(run, actor);
 
-        if (!string.Equals(run.Status, PayrollRunStatuses.Approved, StringComparison.Ordinal))
-            throw new InvalidOperationException("Only an approved run can be marked as paid.");
+        if (!PayrollRunStatuses.IsFinalized(run.Status))
+            throw new InvalidOperationException("Finalize the payroll run before recording payment.");
 
         var paidDate = (command.PaidDate ?? DateTime.UtcNow).Date;
         if (paidDate > DateTime.UtcNow.Date.AddDays(1))
@@ -1129,6 +1137,7 @@ public sealed class PayrollService(TenantDbContext db)
         var run = await db.PayrollRuns
             .SingleOrDefaultAsync(item => item.Id == runId, cancellationToken)
             ?? throw new ArgumentException("The payroll run does not exist.");
+        EnsureRunScope(run, actor);
 
         if (string.Equals(run.Status, PayrollRunStatuses.Closed, StringComparison.Ordinal))
             return await GetRunAsync(run.Id, actor, cancellationToken)
@@ -1161,12 +1170,55 @@ public sealed class PayrollService(TenantDbContext db)
 
     // ---- Calculation ------------------------------------------------------------------------
 
+    private async Task<Employee> RequireEmployeeScopeAsync(
+        Guid employeeId,
+        PayrollActor? actor,
+        CancellationToken cancellationToken)
+    {
+        if (actor?.IsPayroll == true && actor.BranchEnabled && actor.BranchId is null)
+            throw new UnauthorizedAccessException("The Payroll Officer must be assigned to a branch.");
+        var employee = await db.Employees.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == employeeId, cancellationToken)
+            ?? throw new ArgumentException("The employee record does not exist.");
+        if (actor?.BranchId is Guid branchId && employee.BranchId != branchId)
+            throw new UnauthorizedAccessException("This employee is outside your assigned payroll branch.");
+        return employee;
+    }
+
+    private static void EnsureRunScope(PayrollRun run, PayrollActor actor)
+    {
+        RequireAssignedBranch(actor);
+        if (actor.IsPayroll && actor.BranchId is Guid branchId && run.BranchId != branchId)
+            throw new UnauthorizedAccessException("This payroll run is outside your assigned branch.");
+    }
+
+    private static void RequireAssignedBranch(PayrollActor actor)
+    {
+        if (actor.IsPayroll && actor.BranchEnabled && actor.BranchId is null)
+            throw new UnauthorizedAccessException("The Payroll Officer must be assigned to a branch.");
+    }
+
+    private sealed record ScheduleCoverage(
+        IReadOnlyList<DateTime> ExpectedWorkdays,
+        IReadOnlyDictionary<DateTime, EmployeeWorkSchedule> ScheduleByDate,
+        int ScheduleGapDays,
+        int PeriodScheduledDays,
+        decimal PeriodScheduledHours);
+
+    private sealed record EmployeePayVersion(string PayBasis, decimal? PayRate, DateTime EffectiveFrom, string Source);
+
+    private sealed class PayrollLineAccumulator(EmployeePayVersion version)
+    {
+        public EmployeePayVersion Version { get; } = version;
+        public decimal Amount { get; set; }
+        public int Days { get; set; }
+        public decimal Hours { get; set; }
+    }
+
     private (PayrollRunEmployee Employee, List<PayrollRunItem> Items) CalculateEmployee(
-        Employee employee,
-        PayrollRun run,
-        PayrollSettings settings,
-        RuleBook components,
+        Employee employee, PayrollRun run, PayrollSettings settings, RuleBook components,
         IReadOnlyList<EmployeeCompensationHistory> compensation,
+        IReadOnlyList<EmployeeWorkSchedule> schedules,
         IReadOnlyList<AttendanceRecord> attendance,
         IReadOnlyDictionary<Guid, AttendanceCorrection> corrections,
         IReadOnlyDictionary<Guid, string> branchNames)
@@ -1175,93 +1227,70 @@ public sealed class PayrollService(TenantDbContext db)
         var items = new List<PayrollRunItem>();
         var record = new PayrollRunEmployee
         {
-            RunId = run.Id,
-            EmployeeId = employee.Id,
-            EmployeeNumber = employee.EmployeeNumber,
-            EmployeeName = $"{employee.FirstName} {employee.LastName}".Trim(),
-            JobTitle = employee.JobTitle,
+            RunId = run.Id, EmployeeId = employee.Id, EmployeeNumber = employee.EmployeeNumber,
+            EmployeeName = $"{employee.FirstName} {employee.LastName}".Trim(), JobTitle = employee.JobTitle,
             BranchId = employee.BranchId,
             BranchName = employee.BranchId is Guid branchId
                 ? branchNames.GetValueOrDefault(branchId, "Branch removed")
                 : (run.BranchId is null ? "Company" : "Unassigned"),
-            PayBasis = employee.PayBasis,
-            PayRate = employee.PayRate
+            PayBasis = employee.PayBasis, PayRate = employee.PayRate
         };
 
-        // Pay that applied to the period, never today's rate by default.
-        var effective = compensation
-            .Where(row => row.EffectiveFrom <= run.PeriodEnd)
-            .OrderByDescending(row => row.EffectiveFrom)
-            .FirstOrDefault();
-        if (effective is not null)
-        {
-            record.PayBasis = effective.PayBasis;
-            record.PayRate = effective.PayRate;
-            record.CompensationEffectiveFrom = effective.EffectiveFrom;
-
-            // A backfilled starting rate is current pay projected backwards, which is weaker
-            // evidence than a rate that was actually recorded for the period.
-            var backfilled = effective.Note.StartsWith("Starting rate", StringComparison.Ordinal);
-            record.CompensationSource = backfilled
-                ? "Backfilled starting rate (no dated pay version existed)"
-                : "Effective-dated compensation history";
-            if (backfilled)
-                notes.Add($"The rate was backfilled effective {effective.EffectiveFrom:yyyy-MM-dd}.");
-        }
-        else
-        {
-            record.CompensationSource = "Current employee record (no dated pay version)";
-            notes.Add("No compensation version covers this period; the current pay setup was used.");
-        }
-
-        // Locked attendance only. A correction that HR applied replaces the locked values.
-        var periodRecords = attendance
-            .Where(item => item.WorkDate >= run.PeriodStart && item.WorkDate <= run.PeriodEnd)
-            .ToList();
-        var locked = periodRecords
-            .Where(item => string.Equals(item.Status, AttendanceStatuses.Locked, StringComparison.Ordinal))
-            .ToList();
-        var unlocked = periodRecords.Count - locked.Count;
+        var coverage = BuildScheduleCoverage(employee, run, schedules);
+        var employedStart = employee.HireDate.Date > run.PeriodStart.Date ? employee.HireDate.Date : run.PeriodStart.Date;
+        var employedEnd = employee.EndDate?.Date is DateTime endDate && endDate < run.PeriodEnd.Date ? endDate : run.PeriodEnd.Date;
+        var periodRecords = attendance.Where(item =>
+            item.WorkDate.Date >= run.PeriodStart.Date && item.WorkDate.Date <= run.PeriodEnd.Date).ToList();
+        var employedRecords = periodRecords.Where(item =>
+            item.WorkDate.Date >= employedStart && item.WorkDate.Date <= employedEnd).ToList();
+        var locked = employedRecords.Where(item =>
+            string.Equals(item.Status, AttendanceStatuses.Locked, StringComparison.Ordinal)).ToList();
+        var unlocked = employedRecords.Count - locked.Count;
         if (unlocked > 0)
-            notes.Add($"{unlocked} attendance entr{(unlocked == 1 ? "y is" : "ies are")} not locked and were excluded.");
+            notes.Add($"{unlocked} attendance entr{(unlocked == 1 ? "y is" : "ies are")} not finalized.");
 
+        var lockedByDate = locked.GroupBy(item => item.WorkDate.Date)
+            .ToDictionary(group => group.Key, group => group.OrderByDescending(item => item.UpdatedAtUtc).First());
+        var missingDates = coverage.ExpectedWorkdays.Where(day => !lockedByDate.ContainsKey(day)).OrderBy(day => day).ToList();
+        var errors = new List<string>();
+        if (coverage.ScheduleGapDays > 0)
+            errors.Add($"{coverage.ScheduleGapDays} employed calendar day(s) have no assigned work schedule.");
+        if (coverage.PeriodScheduledDays == 0)
+            errors.Add("The assigned work schedule has no working days in this payroll period.");
+        if (missingDates.Count > 0)
+        {
+            var dates = string.Join(", ", missingDates.Take(5).Select(day => day.ToString("d MMM")));
+            var more = missingDates.Count > 5 ? $" and {missingDates.Count - 5} more" : string.Empty;
+            errors.Add($"{missingDates.Count} scheduled workday(s) need finalized attendance: {dates}{more}.");
+        }
+
+        var valuesByDate = new Dictionary<DateTime, (AttendanceRecord Entry, string Type, decimal Hours, decimal Overtime)>();
         var daysWorked = 0;
         var leaveDays = 0;
         var absentDays = 0;
         var hoursWorked = 0m;
         var overtimeHours = 0m;
-
         foreach (var entry in locked)
         {
             var values = corrections.TryGetValue(entry.Id, out var correction)
-                ? (Type: correction.AttendanceType, In: correction.TimeIn, Out: correction.TimeOut,
-                   Break: correction.BreakMinutes, Overtime: correction.OvertimeHours)
-                : (Type: entry.AttendanceType, In: entry.TimeIn, Out: entry.TimeOut,
-                   Break: entry.BreakMinutes, Overtime: entry.OvertimeHours);
-
+                ? (Type: correction.AttendanceType,
+                   Hours: AttendanceService.WorkedHours(correction.TimeIn, correction.TimeOut, correction.BreakMinutes),
+                   Overtime: correction.OvertimeHours)
+                : (Type: entry.AttendanceType, Hours: AttendanceService.WorkedHours(entry), Overtime: entry.OvertimeHours);
+            valuesByDate[entry.WorkDate.Date] = (entry, values.Type, values.Hours, values.Overtime);
             if (AttendanceTypes.IsWorked(values.Type))
             {
                 daysWorked++;
-                if (values.In is DateTime start && values.Out is DateTime finish && finish > start)
-                {
-                    var minutes = (finish - start).TotalMinutes - values.Break;
-                    if (minutes > 0)
-                        hoursWorked += (decimal)minutes / 60m;
-                }
+                hoursWorked += values.Hours;
             }
             else if (AttendanceTypes.IsPaidLeave(values.Type))
-            {
                 leaveDays++;
-            }
             else
-            {
                 absentDays++;
-            }
-
             overtimeHours += values.Overtime;
         }
 
-        record.PeriodDays = Math.Max(1, (int)(run.PeriodEnd - run.PeriodStart).TotalDays + 1);
+        record.PeriodDays = Math.Max(1, (int)(run.PeriodEnd.Date - run.PeriodStart.Date).TotalDays + 1);
         record.DaysWorked = daysWorked;
         record.LeaveDays = leaveDays;
         record.AbsentDays = absentDays;
@@ -1269,126 +1298,195 @@ public sealed class PayrollService(TenantDbContext db)
         record.OvertimeHours = decimal.Round(overtimeHours, 2);
         record.AttendanceRecords = locked.Count;
 
-        if (locked.Count == 0)
+        var datesNeedingPay = coverage.ExpectedWorkdays
+            .Concat(valuesByDate.Where(pair => AttendanceTypes.IsWorked(pair.Value.Type) ||
+                    pair.Value.Overtime > 0m ||
+                    (AttendanceTypes.IsPaidLeave(pair.Value.Type) && settings.PaidLeaveEnabled))
+                .Select(pair => pair.Key))
+            .Distinct().OrderBy(day => day).ToList();
+        var versionByDate = new Dictionary<DateTime, EmployeePayVersion>();
+        var missingPayVersionDates = new List<DateTime>();
+        var missingPositiveRateDates = new List<DateTime>();
+        foreach (var day in datesNeedingPay)
         {
-            record.Status = PayrollEmployeeStatuses.Error;
-            notes.Add("No locked attendance exists for this period; pay was not calculated.");
-        }
-        else if (daysWorked == 0 && leaveDays == 0 && absentDays == 0)
-        {
-            record.Status = PayrollEmployeeStatuses.Error;
-            notes.Add("Attendance has no usable days for this period.");
+            var version = ResolvePayVersion(employee, compensation, day);
+            if (version is null)
+                missingPayVersionDates.Add(day);
+            else if (version.PayRate is null or <= 0m)
+                missingPositiveRateDates.Add(day);
+            else
+                versionByDate[day] = version;
         }
 
-        if (record.PayRate is null or <= 0)
+        if (missingPayVersionDates.Count > 0)
         {
-            record.Status = PayrollEmployeeStatuses.Error;
-            notes.Add("No pay rate is set for the period; pay was not calculated.");
+            errors.Add(
+                $"No pay version covers {missingPayVersionDates.Count} scheduled workday(s) " +
+                $"from {missingPayVersionDates[0]:d MMM} to {missingPayVersionDates[^1]:d MMM yyyy}. " +
+                "Add a version in Payroll Officer > Employees & pay, then recalculate.");
+        }
+        if (missingPositiveRateDates.Count > 0)
+        {
+            errors.Add(
+                $"No positive pay rate covers {missingPositiveRateDates.Count} scheduled workday(s) " +
+                $"from {missingPositiveRateDates[0]:d MMM} to {missingPositiveRateDates[^1]:d MMM yyyy}. " +
+                $"In Employees & pay, record a positive rate effective by {missingPositiveRateDates[0]:d MMM yyyy}, then recalculate.");
         }
 
-        if (string.Equals(record.Status, PayrollEmployeeStatuses.Error, StringComparison.Ordinal))
+        if (errors.Count > 0)
         {
-            record.Notes = string.Join(" ", notes);
+            record.Status = PayrollEmployeeStatuses.Error;
+            record.Notes = string.Join(" ", errors.Concat(notes));
             return (record, items);
         }
 
-        var rate = record.PayRate!.Value;
-        var basis = record.PayBasis;
-        var workingDays = Math.Max(1, settings.WorkingDaysPerMonth);
-        decimal dailyRate;
-        decimal basicPay;
-
-        // A person hired or separated inside the period is only paid for the part employed.
-        var employedStart = employee.HireDate.Date > run.PeriodStart ? employee.HireDate.Date : run.PeriodStart;
-        var employedEnd = employee.EndDate?.Date is DateTime lastDay && lastDay < run.PeriodEnd
-            ? lastDay
-            : run.PeriodEnd;
-        var employedDays = Math.Max(0, (employedEnd - employedStart).Days + 1);
-        var proration = record.PeriodDays == 0
-            ? 0m
-            : Math.Clamp((decimal)employedDays / record.PeriodDays, 0m, 1m);
-
-        if (string.Equals(basis, PayBasisOptions.Hourly, StringComparison.OrdinalIgnoreCase))
+        var usedVersions = versionByDate.Values.DistinctBy(version =>
+                (version.PayBasis, version.PayRate, version.EffectiveFrom))
+            .OrderBy(version => version.EffectiveFrom).ToList();
+        var latestVersion = usedVersions.LastOrDefault();
+        if (latestVersion is not null)
         {
-            dailyRate = rate * 8m;
-            basicPay = decimal.Round(rate * hoursWorked, 2);
-        }
-        else if (string.Equals(basis, PayBasisOptions.Daily, StringComparison.OrdinalIgnoreCase))
-        {
-            dailyRate = rate;
-            basicPay = decimal.Round(rate * (daysWorked + (settings.PaidLeaveEnabled ? leaveDays : 0)), 2);
+            record.PayBasis = latestVersion.PayBasis;
+            record.PayRate = latestVersion.PayRate;
+            record.CompensationEffectiveFrom = latestVersion.EffectiveFrom;
+            record.CompensationSource = usedVersions.Count > 1
+                ? "Effective-dated compensation history (multiple versions)"
+                : latestVersion.Source;
         }
         else
+            record.CompensationSource = "No pay version used";
+        foreach (var version in usedVersions.Where(item => item.Source.StartsWith("Backfilled", StringComparison.Ordinal)))
+            notes.Add($"The starting rate was backfilled effective {version.EffectiveFrom:yyyy-MM-dd}.");
+
+        var baseLines = new Dictionary<string, PayrollLineAccumulator>(StringComparer.Ordinal);
+        var absenceDeduction = 0m;
+        var unpaidAbsenceDays = 0;
+        void AddBase(EmployeePayVersion version, decimal amount, int days, decimal hours)
         {
-            // Monthly and Semi-monthly rates are the amount for one full period of that basis.
-            var periodWorkingDays = string.Equals(basis, PayBasisOptions.SemiMonthly, StringComparison.OrdinalIgnoreCase)
-                ? Math.Max(1m, workingDays / 2m)
-                : workingDays;
-            var proratedRate = rate * proration;
-            dailyRate = proratedRate / periodWorkingDays;
-            basicPay = decimal.Round(proratedRate, 2);
+            var key = $"{version.EffectiveFrom:yyyyMMdd}|{version.PayBasis}|{version.PayRate:0.####}";
+            if (!baseLines.TryGetValue(key, out var line))
+                baseLines[key] = line = new PayrollLineAccumulator(version);
+            line.Amount += amount;
+            line.Days += days;
+            line.Hours += hours;
         }
 
-        var absenceDeduction = 0m;
-        if (!string.Equals(basis, PayBasisOptions.Hourly, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(basis, PayBasisOptions.Daily, StringComparison.OrdinalIgnoreCase))
+        foreach (var day in coverage.ExpectedWorkdays)
         {
-            var unpaidDays = absentDays + (settings.PaidLeaveEnabled ? 0 : leaveDays);
-            absenceDeduction = decimal.Round(dailyRate * unpaidDays, 2);
-            if (unpaidDays > 0)
+            var version = versionByDate[day];
+            var basis = PayBasisOptions.Normalize(version.PayBasis);
+            var scheduledHours = coverage.ScheduleByDate.TryGetValue(day, out var schedule)
+                ? WorkScheduleService.ScheduledHours(schedule.StartTime, schedule.EndTime, schedule.BreakMinutes)
+                : 0m;
+            if (basis is not (PayBasisOptions.Monthly or PayBasisOptions.SemiMonthly))
+                continue;
+
+            var perDay = PayPeriodAmount(basis, version.PayRate!.Value, settings) / coverage.PeriodScheduledDays;
+            AddBase(version, perDay, 1, scheduledHours);
+            var attendanceValue = valuesByDate[day];
+            if (string.Equals(attendanceValue.Type, AttendanceTypes.Absent, StringComparison.OrdinalIgnoreCase) ||
+                (AttendanceTypes.IsPaidLeave(attendanceValue.Type) && !settings.PaidLeaveEnabled))
             {
-                items.Add(new PayrollRunItem
-                {
-                    RunEmployeeId = record.Id,
-                    Code = "ABSENCE",
-                    Name = "Unpaid absence",
-                    Kind = PayComponentKinds.Deduction,
-                    CalculationType = "PerDay",
-                    Rate = decimal.Round(dailyRate, 4),
-                    BasisNote = $"{unpaidDays} unpaid day(s) at the period daily rate.",
-                    RuleVersion = $"Policy v1 (working days {workingDays})",
-                    Amount = absenceDeduction,
-                    Note = settings.PaidLeaveEnabled
-                        ? "Absent days are not paid."
-                        : "Absent and unpaid leave days are not paid."
-                });
+                absenceDeduction += perDay;
+                unpaidAbsenceDays++;
             }
         }
 
-        items.Insert(0, new PayrollRunItem
+        foreach (var pair in valuesByDate.OrderBy(pair => pair.Key))
         {
-            RunEmployeeId = record.Id,
-            Code = "BASE",
-            Name = "Basic pay",
-            Kind = PayComponentKinds.Earning,
-            CalculationType = basis,
-            Rate = rate,
-            BasisNote = BasisNote(basis, workingDays, daysWorked, hoursWorked) +
-                (proration < 1m
-                    ? $" Prorated for {employedDays} of {record.PeriodDays} day(s) employed."
-                    : string.Empty),
-            RuleVersion = record.CompensationSource,
-            Amount = basicPay
-        });
+            var day = pair.Key;
+            var values = pair.Value;
+            if (!AttendanceTypes.IsWorked(values.Type) &&
+                !(AttendanceTypes.IsPaidLeave(values.Type) && settings.PaidLeaveEnabled))
+                continue;
+
+            var version = versionByDate[day];
+            var basis = PayBasisOptions.Normalize(version.PayBasis);
+            var rate = version.PayRate!.Value;
+            var schedule = coverage.ScheduleByDate.GetValueOrDefault(day);
+            var scheduledHours = schedule is null ? 0m :
+                WorkScheduleService.ScheduledHours(schedule.StartTime, schedule.EndTime, schedule.BreakMinutes);
+
+            if (basis == PayBasisOptions.Hourly)
+            {
+                var payableHours = AttendanceTypes.IsPaidLeave(values.Type) ? scheduledHours : values.Hours;
+                AddBase(version, rate * payableHours, AttendanceTypes.IsWorked(values.Type) ? 1 : 0, payableHours);
+            }
+            else if (basis == PayBasisOptions.Daily)
+                AddBase(version, rate, AttendanceTypes.IsWorked(values.Type) ? 1 : 0, values.Hours);
+
+            if (AttendanceTypes.IsWorked(values.Type) && schedule is not null && scheduledHours > 0m &&
+                WorkScheduleDays.Includes(schedule.WorkDays, day.DayOfWeek))
+            {
+                if (values.Hours + 0.01m < scheduledHours)
+                    notes.Add($"{day:d MMM}: {values.Hours:0.##} hours recorded against {scheduledHours:0.##} scheduled; review the short hours.");
+                else if (values.Hours > scheduledHours + 0.01m && values.Overtime <= 0m)
+                    notes.Add($"{day:d MMM}: hours exceed the schedule; review whether overtime should be recorded.");
+            }
+        }
 
         var overtimePay = 0m;
         var overtimeRule = components.Find(PayComponentCalculationTypes.PerOvertimeHour, PayComponentKinds.Earning);
-        if (overtimeHours > 0)
+        if (overtimeHours > 0m && overtimeRule is null)
+            notes.Add("Overtime hours exist but no overtime rule is configured for this period.");
+        else if (overtimeHours > 0m && overtimeRule is not null)
         {
-            if (overtimeRule is null)
+            foreach (var pair in valuesByDate.Where(pair => pair.Value.Overtime > 0m).OrderBy(pair => pair.Key))
             {
-                notes.Add("Overtime hours exist but no overtime rule is configured for this period.");
-                if (record.Status == PayrollEmployeeStatuses.Ok)
-                    record.Status = PayrollEmployeeStatuses.Warning;
+                var version = versionByDate[pair.Key];
+                var basis = PayBasisOptions.Normalize(version.PayBasis);
+                var rate = version.PayRate!.Value;
+                var schedule = coverage.ScheduleByDate.GetValueOrDefault(pair.Key);
+                var scheduledHours = schedule is null ? 0m :
+                    WorkScheduleService.ScheduledHours(schedule.StartTime, schedule.EndTime, schedule.BreakMinutes);
+                var hourly = basis switch
+                {
+                    PayBasisOptions.Hourly => rate,
+                    PayBasisOptions.Daily => scheduledHours > 0m ? rate / scheduledHours : 0m,
+                    _ => coverage.PeriodScheduledHours > 0m
+                        ? PayPeriodAmount(basis, rate, settings) / coverage.PeriodScheduledHours
+                        : 0m
+                };
+                overtimePay += hourly * (overtimeRule.Rate / 100m) * pair.Value.Overtime;
             }
-            else
-            {
-                var hourly = dailyRate / 8m;
-                overtimePay = decimal.Round(hourly * (overtimeRule.Rate / 100m) * overtimeHours, 2);
-                items.Add(ToItem(record.Id, overtimeRule, overtimePay,
-                    $"{overtimeHours:0.##} overtime hour(s) at {overtimeRule.Rate:0.##}% of the hourly rate."));
-            }
+
+            overtimePay = decimal.Round(overtimePay, 2);
+            items.Add(ToItem(record.Id, overtimeRule, overtimePay,
+                $"{overtimeHours:0.##} overtime hour(s) at {overtimeRule.Rate:0.##}% of the effective hourly rate."));
         }
+
+        var basicPay = decimal.Round(baseLines.Values.Sum(line => line.Amount), 2);
+        foreach (var line in baseLines.Values.OrderBy(line => line.Version.EffectiveFrom))
+        {
+            var basis = PayBasisOptions.Normalize(line.Version.PayBasis);
+            var note = basis is PayBasisOptions.Monthly or PayBasisOptions.SemiMonthly
+                ? $"{PayBasisDescription(basis)} {line.Version.PayRate!.Value:N2}; allocated across " +
+                  $"{coverage.PeriodScheduledDays} scheduled day(s), including {line.Days} employed day(s)."
+                : basis == PayBasisOptions.Daily
+                    ? $"{line.Days} paid day(s) at the daily rate."
+                    : $"{line.Hours:0.##} paid hour(s) at the hourly rate.";
+            items.Add(new PayrollRunItem
+            {
+                RunEmployeeId = record.Id, Code = "BASE", Name = "Basic pay",
+                Kind = PayComponentKinds.Earning, CalculationType = basis,
+                Rate = line.Version.PayRate!.Value, BasisNote = note,
+                RuleVersion = $"{line.Version.Source}; effective {line.Version.EffectiveFrom:yyyy-MM-dd}",
+                Amount = decimal.Round(line.Amount, 2)
+            });
+        }
+
+        absenceDeduction = decimal.Round(absenceDeduction, 2);
+        if (unpaidAbsenceDays > 0)
+            items.Add(new PayrollRunItem
+            {
+                RunEmployeeId = record.Id, Code = "ABSENCE", Name = "Unpaid absence",
+                Kind = PayComponentKinds.Deduction, CalculationType = "ScheduledDay",
+                Rate = decimal.Round(absenceDeduction / unpaidAbsenceDays, 4),
+                BasisNote = $"{unpaidAbsenceDays} scheduled day(s) marked absent or unpaid leave.",
+                RuleVersion = $"Schedule-based proration; {coverage.PeriodScheduledDays} scheduled day(s) in the period.",
+                Amount = absenceDeduction,
+                Note = "Deduction uses the effective pay rate and assigned schedule for each date."
+            });
 
         var otherEarnings = 0m;
         foreach (var rule in components.Earnings.Where(rule =>
@@ -1401,15 +1499,11 @@ public sealed class PayrollService(TenantDbContext db)
             items.Add(ToItem(record.Id, rule, amount, rule.BasisNote));
         }
 
-        // Gross is what was earned before deductions; the absence line is one of those
-        // deductions, so it must not be removed from gross a second time.
         var gross = decimal.Round(basicPay + overtimePay + otherEarnings, 2);
-        if (gross < 0)
-            gross = 0;
-
+        if (gross < 0m)
+            gross = 0m;
         var deductions = absenceDeduction;
         var employer = 0m;
-
         foreach (var rule in components.Deductions)
         {
             var amount = Apply(rule, basicPay, gross, overtimeHours);
@@ -1418,7 +1512,6 @@ public sealed class PayrollService(TenantDbContext db)
             deductions += amount;
             items.Add(ToItem(record.Id, rule, amount, rule.BasisNote));
         }
-
         foreach (var rule in components.EmployerContributions)
         {
             var amount = Apply(rule, basicPay, gross, overtimeHours);
@@ -1428,18 +1521,15 @@ public sealed class PayrollService(TenantDbContext db)
             items.Add(ToItem(record.Id, rule, amount,
                 "Employer contribution: paid by the company, not deducted from the employee."));
         }
-
         foreach (var rule in components.NonCash)
         {
             var amount = Apply(rule, basicPay, gross, overtimeHours);
-            if (amount == 0m)
-                continue;
-            items.Add(ToItem(record.Id, rule, amount, "Non-cash information; does not affect net pay."));
+            if (amount != 0m)
+                items.Add(ToItem(record.Id, rule, amount, "Non-cash information; does not affect net pay."));
         }
 
         if (components.StatutoryMissing)
             notes.Add("No statutory deduction rule is configured for this period; nothing was withheld.");
-
         record.BasicPay = basicPay;
         record.OvertimePay = overtimePay;
         record.OtherEarnings = otherEarnings;
@@ -1448,14 +1538,89 @@ public sealed class PayrollService(TenantDbContext db)
         record.Deductions = decimal.Round(deductions, 2);
         record.EmployerContributions = decimal.Round(employer, 2);
         record.NetPay = decimal.Round(gross - deductions, 2);
-
-        if (notes.Count > 0 && record.Status == PayrollEmployeeStatuses.Ok)
-            record.Status = PayrollEmployeeStatuses.Warning;
-
-        record.Notes = string.Join(" ", notes);
+        record.Status = notes.Count == 0 ? PayrollEmployeeStatuses.Ok : PayrollEmployeeStatuses.Warning;
+        record.Notes = string.Join(" ", notes.Distinct(StringComparer.Ordinal));
         return (record, items);
     }
 
+    private static ScheduleCoverage BuildScheduleCoverage(
+        Employee employee, PayrollRun run, IReadOnlyList<EmployeeWorkSchedule> assignments)
+    {
+        var expected = new List<DateTime>();
+        var byDate = new Dictionary<DateTime, EmployeeWorkSchedule>();
+        var gaps = 0;
+        var scheduledDays = 0;
+        var scheduledHours = 0m;
+        var hireDate = employee.HireDate.Date;
+        var lastEmploymentDate = employee.EndDate?.Date;
+
+        for (var day = run.PeriodStart.Date; day <= run.PeriodEnd.Date; day = day.AddDays(1))
+        {
+            var employed = day >= hireDate && (lastEmploymentDate is null || day <= lastEmploymentDate.Value);
+            var assignment = assignments
+                .Where(item => item.EffectiveFrom.Date <= day &&
+                    (item.EffectiveTo is null || item.EffectiveTo.Value.Date >= day))
+                .OrderByDescending(item => item.EffectiveFrom).FirstOrDefault();
+            if (assignment is null && day < hireDate)
+                assignment = assignments.OrderBy(item => item.EffectiveFrom).FirstOrDefault();
+            else if (assignment is null && lastEmploymentDate is DateTime end && day > end)
+                assignment = assignments.OrderByDescending(item => item.EffectiveFrom).FirstOrDefault();
+
+            if (assignment is null)
+            {
+                if (employed)
+                    gaps++;
+                continue;
+            }
+
+            byDate[day] = assignment;
+            if (!WorkScheduleDays.Includes(assignment.WorkDays, day.DayOfWeek))
+                continue;
+            scheduledDays++;
+            scheduledHours += WorkScheduleService.ScheduledHours(assignment.StartTime, assignment.EndTime, assignment.BreakMinutes);
+            if (employed)
+                expected.Add(day);
+        }
+
+        return new ScheduleCoverage(expected, byDate, gaps, scheduledDays, scheduledHours);
+    }
+
+    private static EmployeePayVersion? ResolvePayVersion(
+        Employee employee, IReadOnlyList<EmployeeCompensationHistory> compensation, DateTime day)
+    {
+        var row = compensation
+            .Where(item => item.EffectiveFrom.Date <= day.Date &&
+                (item.EffectiveTo is null || item.EffectiveTo.Value.Date >= day.Date))
+            .OrderByDescending(item => item.EffectiveFrom).FirstOrDefault();
+        if (row is not null)
+        {
+            var source = row.Note.StartsWith("Starting rate", StringComparison.Ordinal)
+                ? "Backfilled starting rate"
+                : "Effective-dated compensation history";
+            return new EmployeePayVersion(row.PayBasis, row.PayRate, row.EffectiveFrom.Date, source);
+        }
+
+        return compensation.Count == 0
+            ? new EmployeePayVersion(employee.PayBasis, employee.PayRate, employee.HireDate.Date,
+                "Current employee record; no effective-dated history")
+            : null;
+    }
+
+    private static decimal PayPeriodAmount(string basis, decimal rate, PayrollSettings settings)
+    {
+        var periodsPerMonth = string.Equals(settings.PayFrequency, "Semi-monthly", StringComparison.OrdinalIgnoreCase)
+            ? 2m : 1m;
+        if (string.Equals(basis, PayBasisOptions.Monthly, StringComparison.OrdinalIgnoreCase))
+            return rate / periodsPerMonth;
+        if (string.Equals(basis, PayBasisOptions.SemiMonthly, StringComparison.OrdinalIgnoreCase))
+            return rate * 2m / periodsPerMonth;
+        return rate;
+    }
+
+    private static string PayBasisDescription(string basis) =>
+        string.Equals(basis, PayBasisOptions.Monthly, StringComparison.OrdinalIgnoreCase)
+            ? "Monthly salary"
+            : "Semi-monthly amount per semi-monthly run";
     private static decimal Apply(PayComponentRule rule, decimal basic, decimal gross, decimal overtimeHours) =>
         rule.CalculationType switch
         {
@@ -1465,13 +1630,6 @@ public sealed class PayrollService(TenantDbContext db)
             PayComponentCalculationTypes.PerOvertimeHour => decimal.Round(rule.Rate * overtimeHours, 2),
             _ => 0m
         };
-
-    private static string BasisNote(string basis, int workingDays, int daysWorked, decimal hoursWorked) =>
-        string.Equals(basis, PayBasisOptions.Hourly, StringComparison.OrdinalIgnoreCase)
-            ? $"{hoursWorked:0.##} hour(s) at the hourly rate."
-            : string.Equals(basis, PayBasisOptions.Daily, StringComparison.OrdinalIgnoreCase)
-                ? $"{daysWorked} paid day(s) at the daily rate."
-                : $"{basis} rate; {workingDays} working days per month policy.";
 
     private async Task<RuleBook> LoadRuleBookAsync(
         DateTime periodStart,
@@ -1609,7 +1767,7 @@ public sealed class PayrollService(TenantDbContext db)
     {
         var text = new StringBuilder();
         text.AppendLine($"Pay frequency: {settings.PayFrequency}");
-        text.AppendLine($"Working days per month (policy): {settings.WorkingDaysPerMonth}");
+        text.AppendLine("Fixed pay proration: assigned work schedule; finalized attendance is required for every scheduled workday.");
         text.AppendLine($"Paid leave: {(settings.PaidLeaveEnabled ? "Yes" : "No")}");
         text.AppendLine($"Pay date rule: period end + {settings.PayDateOffsetDays} day(s)");
         if (settings.PolicyNote.Length > 0)
