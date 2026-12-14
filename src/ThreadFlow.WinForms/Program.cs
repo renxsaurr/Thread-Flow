@@ -40,6 +40,11 @@ namespace ThreadFlow.WinForms
             if (ApiSession.HasRole("PayrollOfficer"))
                 return new HumanResourcesForm(payrollWorkspace: true);
 
+            // Finance Officers get the finance workspace; the API limits them to their assigned
+            // branch when the tenant has branches.
+            if (ApiSession.HasRole("FinanceOfficer"))
+                return new FinanceForm();
+
             // HR Officers have their own workforce workspace, independent of login accounts.
             if (ApiSession.HasRole("HROfficer"))
                 return new HumanResourcesForm();

@@ -145,6 +145,9 @@ builder.Services.AddScoped<ThreadFlow.Api.Modules.Payroll.AttendanceService>();
 builder.Services.AddScoped<ThreadFlow.Api.Modules.Payroll.WorkScheduleService>();
 builder.Services.AddScoped<ThreadFlow.Api.Modules.Payroll.AttendanceRosterService>();
 builder.Services.AddScoped<ThreadFlow.Api.Modules.Payroll.PayrollService>();
+builder.Services.AddScoped<ThreadFlow.Api.Modules.FinanceAndAccounting.FinanceSetupService>();
+builder.Services.AddScoped<ThreadFlow.Api.Modules.FinanceAndAccounting.FinancePostingService>();
+builder.Services.AddScoped<ThreadFlow.Api.Modules.FinanceAndAccounting.FinanceReportService>();
 builder.Services.AddScoped<ITenantDatabaseProvisioner, TenantDatabaseProvisioner>();
 
 var app = builder.Build();

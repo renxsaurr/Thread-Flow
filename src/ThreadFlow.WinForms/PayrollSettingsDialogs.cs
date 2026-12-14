@@ -44,37 +44,64 @@ internal sealed class PayrollSettingsDialog : Form
         _offset.Text = settings.PayDateOffsetDays.ToString(CultureInfo.InvariantCulture);
         _note.Text = settings.PolicyNote;
 
-        AddField("Pay frequency", _frequency, pad, bodyTop, columnWidth);
-        var frequencyHint = PayrollUi.Muted(
-            "Monthly salary is split by this frequency. Semi-monthly rates are per run; assigned work schedules determine scheduled days.");
-        frequencyHint.Location = new Point(pad + columnWidth + 16, bodyTop + 22);
-        frequencyHint.Size = new Size(columnWidth, 42);
-        frequencyHint.AutoSize = false;
+        // The content sits in a scrolling body so a small or heavily scaled screen still shows
+        // every field, while the action buttons stay fixed at the bottom of the card.
+        const int contentHeight = 274;
+        var scale = DeviceDpi > 0 ? DeviceDpi / 96f : 1f;
+        var workingArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+        var maxHeight = Math.Max(460, (int)((workingArea.Height - 48) / scale));
+        var desiredHeight = bodyTop + contentHeight + 20 + 28 + 12 + DialogChrome.ButtonHeight + pad;
+        var height = Math.Min(desiredHeight, maxHeight);
 
-        AddField("Approved leave", _paidLeave, pad, bodyTop + 78, columnWidth);
-        AddField("Pay date offset (days after period end)", _offset, pad + columnWidth + 16, bodyTop + 78, columnWidth);
-
-        var noteCaption = PayrollUi.Caption("Policy note shown on runs");
-        noteCaption.Location = new Point(pad, bodyTop + 156);
-        noteCaption.Size = new Size(innerWidth, 20);
-        var noteField = new CardField(_note, 96)
+        var bodyWidth = innerWidth - 2;
+        var body = new Panel
         {
-            Location = new Point(pad, bodyTop + 178),
-            Size = new Size(innerWidth, 96)
+            Location = new Point(pad, bodyTop),
+            Size = new Size(bodyWidth, contentHeight),
+            BackColor = DialogChrome.SurfaceColor,
+            AutoScroll = true
         };
 
-        var buttonTop = bodyTop + 178 + 96 + 28;
-        ClientSize = new Size(DialogWidth, buttonTop + DialogChrome.ButtonHeight + pad);
+        AddField(body, "Pay frequency", _frequency, 0, 0, columnWidth);
+        var frequencyHint = PayrollUi.Muted(
+            "Monthly salary is split by this frequency. Semi-monthly rates are per run; assigned work schedules determine scheduled days.");
+        frequencyHint.Location = new Point(columnWidth + 16, 22);
+        frequencyHint.Size = new Size(columnWidth, 42);
+
+        AddField(body, "Approved leave", _paidLeave, 0, 78, columnWidth);
+        AddField(body, "Pay date offset (days after period end)", _offset, columnWidth + 16, 78, columnWidth);
+
+        var noteCaption = PayrollUi.Caption("Policy note shown on runs");
+        noteCaption.Location = new Point(0, 156);
+        noteCaption.Size = new Size(bodyWidth, 20);
+        var noteField = new CardField(_note, 96)
+        {
+            Location = new Point(0, 178),
+            Size = new Size(bodyWidth, 96)
+        };
+        body.Controls.AddRange([frequencyHint, noteCaption, noteField]);
+
+        ClientSize = new Size(DialogWidth, height);
+
+        var buttonTop = height - pad - DialogChrome.ButtonHeight;
+        var dividerTop = buttonTop - 12;
+        var errorTop = dividerTop - 28;
+
+        // Leave a clear gap under the policy note box so it never touches the divider.
+        body.Size = new Size(bodyWidth, Math.Max(150, errorTop - 20 - bodyTop));
 
         _error.Font = DialogChrome.SubtitleFont;
         _error.ForeColor = Color.FromArgb(185, 28, 28);
-        _error.Location = new Point(pad, buttonTop - 22);
-        _error.Size = new Size(innerWidth, 18);
+        _error.AutoSize = false;
+        _error.TextAlign = ContentAlignment.TopLeft;
+        _error.Location = new Point(pad, errorTop);
+        _error.Size = new Size(innerWidth, 22);
 
         var save = new DialogButton("Save settings", primary: true)
         {
             Location = new Point(DialogWidth - pad - 150, buttonTop),
-            Size = new Size(150, DialogChrome.ButtonHeight)
+            Size = new Size(150, DialogChrome.ButtonHeight),
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Right
         };
         save.Click += async (_, _) => await SaveAsync();
 
@@ -82,8 +109,12 @@ internal sealed class PayrollSettingsDialog : Form
         {
             DialogResult = DialogResult.Cancel,
             Location = new Point(save.Left - 12 - 110, buttonTop),
-            Size = new Size(110, DialogChrome.ButtonHeight)
+            Size = new Size(110, DialogChrome.ButtonHeight),
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Right
         };
+
+        var divider = DialogChrome.CreateDivider(DialogWidth, dividerTop);
+        divider.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
 
         Controls.AddRange([
             DialogChrome.CreateHeader(
@@ -91,8 +122,7 @@ internal sealed class PayrollSettingsDialog : Form
                 "Payroll settings",
                 "Company policy, effective-dated rules and pay dates. No legal rates are stored here.",
                 DialogWidth),
-            frequencyHint, noteCaption, noteField, _error, save, cancel,
-            DialogChrome.CreateDivider(DialogWidth, buttonTop - 28)
+            body, _error, divider, save, cancel
         ]);
 
         AutoScaleDimensions = new SizeF(96f, 96f);
@@ -104,13 +134,14 @@ internal sealed class PayrollSettingsDialog : Form
         PerformLayout();
     }
 
-    private void AddField(string label, Control input, int x, int y, int width)
+    private static void AddField(
+        Panel body, string label, Control input, int x, int y, int width)
     {
         var caption = PayrollUi.Caption(label);
         caption.Location = new Point(x, y);
         caption.Size = new Size(width, 20);
         var field = new CardField(input) { Location = new Point(x, y + 22), Size = new Size(width, 38) };
-        Controls.AddRange([caption, field]);
+        body.Controls.AddRange([caption, field]);
     }
 
     private async Task SaveAsync()
@@ -162,8 +193,12 @@ internal sealed class PayRulesDialog : Form
         DialogChrome.Prepare(this);
         SuspendLayout();
 
-        const int width = 900;
-        const int pad = DialogChrome.Pad;
+        var scale = DeviceDpi > 0 ? DeviceDpi / 96f : 1f;
+        var workingArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+        var width = Math.Min(900, Math.Max(1, (int)((workingArea.Width - 48) / scale)));
+        var height = Math.Min(780, Math.Max(1, (int)((workingArea.Height - 48) / scale)));
+
+        var pad = DialogChrome.Pad;
         var innerWidth = width - pad * 2;
         var bodyTop = DialogChrome.HeaderHeight + 14;
 
@@ -174,45 +209,56 @@ internal sealed class PayRulesDialog : Form
         PayrollUi.AddColumn(_grid, nameof(PayComponentDto.CurrentRateText), "Current rule", 140, 110);
         PayrollUi.AddColumn(_grid, nameof(PayComponentDto.LegalReference), "Legal reference", 160, 120, wrap: true);
 
-        _grid.Location = new Point(pad, bodyTop);
-        _grid.Size = new Size(innerWidth, 330);
+        Text = "Pay rules";
+        ClientSize = new Size(width, height);
 
-        _hint.Location = new Point(pad, bodyTop + 340);
+        var buttonTop = height - pad - DialogChrome.ButtonHeight;
+        var dividerTop = buttonTop - 12;
+        var errorTop = dividerTop - 28;
+        var hintTop = errorTop - 50;
+
+        _grid.Location = new Point(pad, bodyTop);
+        _grid.Size = new Size(innerWidth, Math.Max(160, hintTop - 10 - bodyTop));
+        _grid.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+
+        _hint.Location = new Point(pad, hintTop);
         _hint.Size = new Size(innerWidth, 44);
-        _hint.AutoEllipsis = true;
         _hint.Text =
             "Statutory values are entered from current official guidance (BIR, SSS, PhilHealth, " +
             "Pag-IBIG, DOLE). Each version is effective-dated, and a payroll run keeps the version it used.";
 
+        var error = PayrollUi.Muted(string.Empty);
+        error.ForeColor = Color.FromArgb(185, 28, 28);
+        error.Location = new Point(pad, errorTop);
+        error.Size = new Size(innerWidth, 22);
+        error.Name = "ErrorLabel";
+
         var addComponent = new DialogButton("New component", primary: true)
         {
-            Location = new Point(width - pad - 300, bodyTop + 396),
-            Size = new Size(140, DialogChrome.ButtonHeight)
+            Location = new Point(width - pad - 300, buttonTop),
+            Size = new Size(140, DialogChrome.ButtonHeight),
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Right
         };
         addComponent.Click += async (_, _) => await EditComponentAsync(null);
 
         var addRate = new DialogButton("New rule version", primary: false)
         {
-            Location = new Point(width - pad - 152, bodyTop + 396),
-            Size = new Size(152, DialogChrome.ButtonHeight)
+            Location = new Point(width - pad - 152, buttonTop),
+            Size = new Size(152, DialogChrome.ButtonHeight),
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Right
         };
         addRate.Click += async (_, _) => await AddRateAsync();
 
         var close = new DialogButton("Close", primary: false)
         {
             DialogResult = DialogResult.Cancel,
-            Location = new Point(pad, bodyTop + 396),
-            Size = new Size(110, DialogChrome.ButtonHeight)
+            Location = new Point(pad, buttonTop),
+            Size = new Size(110, DialogChrome.ButtonHeight),
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Left
         };
 
-        var error = PayrollUi.Muted(string.Empty);
-        error.ForeColor = Color.FromArgb(185, 28, 28);
-        error.Location = new Point(pad, bodyTop + 356);
-        error.Size = new Size(innerWidth, 30);
-        error.Name = "ErrorLabel";
-
-        Text = "Pay rules";
-        ClientSize = new Size(width, bodyTop + 396 + DialogChrome.ButtonHeight + pad);
+        var divider = DialogChrome.CreateDivider(width, dividerTop);
+        divider.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
 
         Controls.AddRange([
             DialogChrome.CreateHeader(
@@ -220,8 +266,7 @@ internal sealed class PayRulesDialog : Form
                 "Pay rules and effective dates",
                 "Earnings, deductions, employer contributions and non-cash benefits.",
                 width),
-            _grid, _hint, error, addComponent, addRate, close,
-            DialogChrome.CreateDivider(width, bodyTop + 390)
+            _grid, _hint, error, divider, addComponent, addRate, close
         ]);
 
         AutoScaleDimensions = new SizeF(96f, 96f);
@@ -245,7 +290,8 @@ internal sealed class PayRulesDialog : Form
         }
         catch (Exception exception)
         {
-            SetError(exception.Message);
+            SetError("Pay rules could not be loaded. Check the connection, then retry.");
+            PayrollUi.ShowIssues(this, "Pay rules could not be loaded", exception.Message);
         }
     }
 
@@ -268,7 +314,8 @@ internal sealed class PayRulesDialog : Form
         }
         catch (Exception exception)
         {
-            SetError(exception.Message);
+            SetError("The new component was not saved.");
+            PayrollUi.ShowIssues(this, "The new component was not saved", exception.Message);
         }
     }
 
@@ -291,7 +338,9 @@ internal sealed class PayRulesDialog : Form
         }
         catch (Exception exception)
         {
-            SetError(exception.Message);
+            SetError($"The new rule version for {component.Name} was not saved.");
+            PayrollUi.ShowIssues(
+                this, $"The new rule version for {component.Name} was not saved", exception.Message);
         }
     }
 }
@@ -299,7 +348,7 @@ internal sealed class PayRulesDialog : Form
 /// <summary>Adds a component and its first rule version.</summary>
 internal sealed class PayComponentEditorDialog : Form
 {
-    private const int DialogWidth = 620;
+    private const int PreferredDialogWidth = 620;
 
     private readonly TextBox _code = new();
     private readonly TextBox _name = new();
@@ -312,6 +361,7 @@ internal sealed class PayComponentEditorDialog : Form
     private readonly TextBox _ruleVersion = new();
     private readonly TextBox _basis = new() { Multiline = true, ScrollBars = ScrollBars.Vertical };
     private readonly Label _error = new();
+    private Label? _rateCaption;
 
     internal CreatePayComponentDto? Result { get; private set; }
 
@@ -322,8 +372,16 @@ internal sealed class PayComponentEditorDialog : Form
         SuspendLayout();
 
         const int pad = DialogChrome.Pad;
-        const int innerWidth = DialogWidth - pad * 2;
-        const int columnWidth = (innerWidth - 16) / 2;
+        const int columnGap = 16;
+        const int scrollBarAllowance = 24;
+        var scale = DeviceDpi > 0 ? DeviceDpi / 96f : 1f;
+        var workingArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+        var maxWidth = Math.Max(360, (int)((workingArea.Width - 48) / scale));
+        var dialogWidth = Math.Min(PreferredDialogWidth, maxWidth);
+        var innerWidth = dialogWidth - pad * 2;
+        var contentWidth = Math.Max(1, innerWidth - scrollBarAllowance);
+        var useTwoColumns = contentWidth >= 520;
+        var columnWidth = useTwoColumns ? (contentWidth - columnGap) / 2 : contentWidth;
         var bodyTop = DialogChrome.HeaderHeight + 14;
 
         _kind.Items.AddRange(["Earning", "Deduction", "EmployerContribution", "NonCash"]);
@@ -348,37 +406,77 @@ internal sealed class PayComponentEditorDialog : Form
             _name.ReadOnly = true;
         }
 
-        AddField("Code", _code, pad, bodyTop, columnWidth);
-        AddField("Name", _name, pad + columnWidth + 16, bodyTop, columnWidth);
-        AddField("Kind", _kind, pad, bodyTop + 78, columnWidth);
-        AddField("Statutory", _statutory, pad + columnWidth + 16, bodyTop + 78, columnWidth);
-        AddField("Legal / policy reference", _legal, pad, bodyTop + 156, innerWidth);
-        AddField("Calculation", _calculation, pad, bodyTop + 234, columnWidth);
-        AddField("Rate (percent or amount)", _rate, pad + columnWidth + 16, bodyTop + 234, columnWidth);
-        AddField("Effective from", _effective, pad, bodyTop + 312, columnWidth);
-        AddField("Rule version", _ruleVersion, pad + columnWidth + 16, bodyTop + 312, columnWidth);
+        // The fields live in a vertical scrolling body, so the card fits the screen and every
+        // field remains reachable while its action buttons stay fixed at the bottom.
+        var legalTop = useTwoColumns ? 156 : 312;
+        var calculationTop = useTwoColumns ? 234 : 390;
+        var effectiveTop = useTwoColumns ? 312 : 546;
+        var basisTop = useTwoColumns ? 390 : 702;
+        var contentHeight = basisTop + 112;
+        var maxHeight = Math.Max(1, (int)((workingArea.Height - 48) / scale));
+        var desiredHeight = bodyTop + contentHeight + 20 + 28 + 12 + DialogChrome.ButtonHeight + pad;
+        var height = Math.Min(desiredHeight, maxHeight);
 
-        var basisCaption = PayrollUi.Caption("Basis note (brackets, scope, source)");
-        basisCaption.Location = new Point(pad, bodyTop + 390);
-        basisCaption.Size = new Size(innerWidth, 20);
-        var basisField = new CardField(_basis, 90)
+        var bodyWidth = innerWidth;
+        var body = new Panel
         {
-            Location = new Point(pad, bodyTop + 412),
-            Size = new Size(innerWidth, 90)
+            Location = new Point(pad, bodyTop),
+            Size = new Size(bodyWidth, contentHeight),
+            BackColor = DialogChrome.SurfaceColor,
+            AutoScroll = true
         };
 
-        var buttonTop = bodyTop + 412 + 90 + 26;
-        ClientSize = new Size(DialogWidth, buttonTop + DialogChrome.ButtonHeight + pad);
+        var nameX = useTwoColumns ? columnWidth + columnGap : 0;
+        AddField(body, "Code", _code, 0, 0, columnWidth);
+        AddField(body, "Name", _name, nameX, useTwoColumns ? 0 : 78, columnWidth);
+        AddField(body, "Kind", _kind, 0, useTwoColumns ? 78 : 156, columnWidth);
+        AddField(body, "Statutory", _statutory, nameX, useTwoColumns ? 78 : 234, columnWidth);
+        AddField(body, "Legal / policy reference", _legal, 0, legalTop, contentWidth);
+        AddField(body, "Calculation", _calculation, 0, calculationTop, columnWidth);
+        _rateCaption = AddField(
+            body,
+            "Rate (percent or amount)",
+            _rate,
+            nameX,
+            calculationTop,
+            columnWidth);
+        AddField(body, "Effective from", _effective, 0, effectiveTop, columnWidth);
+        AddField(body, "Rule version", _ruleVersion, nameX, effectiveTop, columnWidth);
+
+        var basisCaption = PayrollUi.Caption("Basis note (brackets, scope, source)");
+        basisCaption.Location = new Point(0, basisTop);
+        basisCaption.Size = new Size(contentWidth, 20);
+        var basisField = new CardField(_basis, 90)
+        {
+            Location = new Point(0, basisTop + 22),
+            Size = new Size(contentWidth, 90)
+        };
+        body.Controls.AddRange([basisCaption, basisField]);
+
+        _calculation.SelectedIndexChanged += (_, _) => UpdateRateCaption();
+        UpdateRateCaption();
+
+        ClientSize = new Size(dialogWidth, height);
+
+        var buttonTop = height - pad - DialogChrome.ButtonHeight;
+        var dividerTop = buttonTop - 12;
+        var errorTop = dividerTop - 28;
+
+        body.Size = new Size(bodyWidth, Math.Max(1, errorTop - 20 - bodyTop));
+        body.AutoScrollMinSize = new Size(0, contentHeight);
 
         _error.Font = DialogChrome.SubtitleFont;
         _error.ForeColor = Color.FromArgb(185, 28, 28);
-        _error.Location = new Point(pad, buttonTop - 22);
-        _error.Size = new Size(innerWidth, 18);
+        _error.AutoSize = false;
+        _error.TextAlign = ContentAlignment.TopLeft;
+        _error.Location = new Point(pad, errorTop);
+        _error.Size = new Size(innerWidth, 22);
 
         var save = new DialogButton("Save rule", primary: true)
         {
-            Location = new Point(DialogWidth - pad - 140, buttonTop),
-            Size = new Size(140, DialogChrome.ButtonHeight)
+            Location = new Point(dialogWidth - pad - 140, buttonTop),
+            Size = new Size(140, DialogChrome.ButtonHeight),
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Right
         };
         save.Click += (_, _) => Save();
 
@@ -386,8 +484,12 @@ internal sealed class PayComponentEditorDialog : Form
         {
             DialogResult = DialogResult.Cancel,
             Location = new Point(save.Left - 12 - 110, buttonTop),
-            Size = new Size(110, DialogChrome.ButtonHeight)
+            Size = new Size(110, DialogChrome.ButtonHeight),
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Right
         };
+
+        var divider = DialogChrome.CreateDivider(dialogWidth, dividerTop);
+        divider.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
 
         Text = existing is null ? "New pay component" : $"New rule for {existing.Name}";
         Controls.AddRange([
@@ -395,9 +497,8 @@ internal sealed class PayComponentEditorDialog : Form
                 this,
                 existing is null ? "New pay component" : "New rule version",
                 "The version applies from its effective date; earlier runs keep the version they used.",
-                DialogWidth),
-            basisCaption, basisField, _error, save, cancel,
-            DialogChrome.CreateDivider(DialogWidth, buttonTop - 28)
+                dialogWidth),
+            body, _error, divider, save, cancel
         ]);
 
         AutoScaleDimensions = new SizeF(96f, 96f);
@@ -409,13 +510,26 @@ internal sealed class PayComponentEditorDialog : Form
         PerformLayout();
     }
 
-    private void AddField(string label, Control input, int x, int y, int width)
+    private static Label AddField(
+        Panel body, string label, Control input, int x, int y, int width)
     {
         var caption = PayrollUi.Caption(label);
         caption.Location = new Point(x, y);
         caption.Size = new Size(width, 20);
         var field = new CardField(input) { Location = new Point(x, y + 22), Size = new Size(width, 38) };
-        Controls.AddRange([caption, field]);
+        body.Controls.AddRange([caption, field]);
+        return caption;
+    }
+
+    private void UpdateRateCaption()
+    {
+        if (_rateCaption is null)
+            return;
+
+        var type = _calculation.SelectedItem?.ToString();
+        _rateCaption.Text = type is "FixedAmount" or "PerOvertimeHour"
+            ? $"Rate (amount in {TenantCurrencyFormatter.CurrencyCode})"
+            : "Rate (percent)";
     }
 
     private void Save()
@@ -465,6 +579,7 @@ internal sealed class PayRateDialog : Form
     private readonly TextBox _version = new();
     private readonly TextBox _basis = new() { Multiline = true, ScrollBars = ScrollBars.Vertical };
     private readonly Label _error = new();
+    private Label? _rateCaption;
 
     internal AddPayComponentRateDto? Result { get; private set; }
 
@@ -486,9 +601,12 @@ internal sealed class PayRateDialog : Form
         _version.Text = $"v {DateTime.Today:yyyy-MM-dd}";
 
         AddField("Calculation", _calculation, pad, bodyTop, 240);
-        AddField("Rate (percent or amount)", _rate, pad + 256, bodyTop, 240);
+        _rateCaption = AddField("Rate (percent or amount)", _rate, pad + 256, bodyTop, 240);
         AddField("Effective from", _effective, pad, bodyTop + 78, 240);
         AddField("Rule version", _version, pad + 256, bodyTop + 78, 240);
+
+        _calculation.SelectedIndexChanged += (_, _) => UpdateRateCaption();
+        UpdateRateCaption();
 
         var basisCaption = PayrollUi.Caption("Basis note (brackets, scope, source)");
         basisCaption.Location = new Point(pad, bodyTop + 156);
@@ -541,13 +659,25 @@ internal sealed class PayRateDialog : Form
         PerformLayout();
     }
 
-    private void AddField(string label, Control input, int x, int y, int width)
+    private Label AddField(string label, Control input, int x, int y, int width)
     {
         var caption = PayrollUi.Caption(label);
         caption.Location = new Point(x, y);
         caption.Size = new Size(width, 20);
         var field = new CardField(input) { Location = new Point(x, y + 22), Size = new Size(width, 38) };
         Controls.AddRange([caption, field]);
+        return caption;
+    }
+
+    private void UpdateRateCaption()
+    {
+        if (_rateCaption is null)
+            return;
+
+        var type = _calculation.SelectedItem?.ToString();
+        _rateCaption.Text = type is "FixedAmount" or "PerOvertimeHour"
+            ? $"Rate (amount in {TenantCurrencyFormatter.CurrencyCode})"
+            : "Rate (percent)";
     }
 
     private void Save()

@@ -9,7 +9,7 @@ using MessageBox = ThreadFlow.WinForms.Theme.AppMessageBox;
 
 namespace ThreadFlow.WinForms;
 
-public sealed class PlatformAdminForm : Form
+public sealed partial class PlatformAdminForm : Form
 {
     // All sizes below are written for 96 DPI (100% scaling).
     // AutoScaleMode.Dpi scales them up on higher-DPI screens, like the auth screens.
@@ -111,6 +111,7 @@ public sealed class PlatformAdminForm : Form
     {
         Applications,
         Audit,
+        Insights,
         LogOut
     }
 
@@ -250,6 +251,7 @@ public sealed class PlatformAdminForm : Form
             _sidebar, _sidebarEdge, _title, _subtitle, _refresh, _applicationFilter, headerDivider,
             _gridCard, _auditGridCard, _footerDivider, _applicationHint, _reject, _approve
         ]);
+        BuildBiView();
         _content.Dock = DockStyle.Fill;
         _content.ResumeLayout(false);
 
@@ -292,7 +294,12 @@ public sealed class PlatformAdminForm : Form
         _search.SearchChanged += (_, _) =>
         {
             // The search box only filters the page that is currently open.
-            if (_auditViewActive)
+            if (_biViewActive)
+            {
+                _biSearchText = _search.SearchText;
+                BindBi();
+            }
+            else if (_auditViewActive)
             {
                 _auditSearchText = _search.SearchText;
                 BindAuditLogs();
@@ -812,6 +819,7 @@ public sealed class PlatformAdminForm : Form
 
     private void ShowApplicationsView()
     {
+        HideBiView();
         SwitchSearchContext(toAudit: false);
         _auditViewActive = false;
         _navApplications.Active = true;
@@ -832,6 +840,7 @@ public sealed class PlatformAdminForm : Form
 
     private async Task ShowAuditViewAsync()
     {
+        HideBiView();
         SwitchSearchContext(toAudit: true);
         _auditViewActive = true;
         _navApplications.Active = false;
@@ -854,7 +863,9 @@ public sealed class PlatformAdminForm : Form
 
     private async Task RefreshActiveViewAsync()
     {
-        if (_auditViewActive)
+        if (_biViewActive)
+            await LoadBiAsync();
+        else if (_auditViewActive)
             await LoadAuditLogsAsync();
         else
             await RefreshApplicationsAsync();
@@ -1513,6 +1524,24 @@ public sealed class PlatformAdminForm : Form
                         g.DrawLine(pen, lineLeft, top + (int)Math.Round(5 * scale), lineRight, top + (int)Math.Round(5 * scale));
                         g.DrawLine(pen, lineLeft, top + (int)Math.Round(8.5f * scale), lineRight, top + (int)Math.Round(8.5f * scale));
                         g.DrawLine(pen, lineLeft, top + (int)Math.Round(12 * scale), lineLeft + (int)Math.Round(3 * scale), top + (int)Math.Round(12 * scale));
+                        break;
+                    }
+
+                case NavIcon.Insights:
+                    {
+                        // Three rising bars on a baseline (a simple bar chart).
+                        var baseline = bounds.Bottom - (int)Math.Round(1.5f * scale);
+                        var barWidth = Math.Max(2, (int)Math.Round(3.5f * scale));
+                        var spacing = (int)Math.Round(5.5f * scale);
+                        var left = bounds.X + (bounds.Width - (barWidth * 3 + (spacing - barWidth) * 2)) / 2;
+                        var heights = new[] { 0.45f, 0.75f, 1.0f };
+                        for (var i = 0; i < heights.Length; i++)
+                        {
+                            var height = (int)Math.Round((bounds.Height - 3 * scale) * heights[i]);
+                            var x = left + i * spacing;
+                            g.DrawRectangle(pen, x, baseline - height, barWidth, height);
+                        }
+
                         break;
                     }
 

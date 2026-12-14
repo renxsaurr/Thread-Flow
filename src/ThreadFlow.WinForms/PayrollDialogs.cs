@@ -64,10 +64,16 @@ internal static class PayrollUi
             AllowUserToResizeRows = false,
             AutoGenerateColumns = false,
             AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+            AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells,
+            ShowCellToolTips = true,
             Font = new Font("Segoe UI", 9F),
             RowTemplate = { Height = 36 },
             ScrollBars = ScrollBars.Both
         };
+
+        // Every table sizes its columns to its header and its longest value, so nothing is cut
+        // off. When the table is narrower than that, it scrolls sideways instead of truncating.
+        grid.DataBindingComplete += (_, _) => FitColumnsToContent(grid);
 
         grid.ColumnHeadersDefaultCellStyle.BackColor = Palette.BackgroundSecondary.Color;
         grid.ColumnHeadersDefaultCellStyle.ForeColor = Color.Black;
@@ -115,10 +121,222 @@ internal static class PayrollUi
             }
         };
         column.HeaderCell.Style.Alignment = column.DefaultCellStyle.Alignment;
+        if (wrap)
+            column.HeaderCell.Style.WrapMode = DataGridViewTriState.True;
         grid.Columns.Add(column);
     }
 
+    /// <summary>
+    /// Grows every column to its header and its longest value, and lets the table scroll when the
+    /// space is smaller than that. A value is never shortened to fit.
+    /// </summary>
+    internal static void FitColumnsToContent(DataGridView grid)
+    {
+        if (grid.IsDisposed || grid.Columns.Count == 0)
+            return;
+
+        var scale = grid.DeviceDpi > 0 ? grid.DeviceDpi / 96f : 1f;
+        var headerFont = grid.ColumnHeadersDefaultCellStyle.Font ?? grid.Font;
+        var cellFont = grid.DefaultCellStyle.Font ?? grid.Font;
+        var cellPadding = grid.DefaultCellStyle.Padding.Horizontal;
+        var headerPadding = grid.ColumnHeadersDefaultCellStyle.Padding.Horizontal;
+        var sortGlyph = (int)Math.Round(14 * scale);
+        var slack = (int)Math.Round(16 * scale);
+        var wrappedCap = (int)Math.Round(320 * scale);
+        var singleLineCap = (int)Math.Round(480 * scale);
+        const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        var unlimited = new Size(int.MaxValue, int.MaxValue);
+
+        foreach (DataGridViewColumn column in grid.Columns)
+        {
+            var wraps = column.DefaultCellStyle.WrapMode == DataGridViewTriState.True;
+            var headerWidth = TextRenderer.MeasureText(column.HeaderText, headerFont, unlimited, flags).Width
+                + headerPadding + sortGlyph;
+
+            var longestLine = 0;
+            var longestWord = 0;
+            foreach (DataGridViewRow row in grid.Rows)
+            {
+                var text = row.Cells[column.Index].FormattedValue?.ToString() ?? string.Empty;
+                if (text.Length == 0)
+                    continue;
+
+                longestLine = Math.Max(longestLine, TextRenderer.MeasureText(text, cellFont, unlimited, flags).Width);
+                foreach (var word in text.Split([' ', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                    longestWord = Math.Max(longestWord, TextRenderer.MeasureText(word, cellFont, unlimited, flags).Width);
+            }
+
+            var contentMinimum = (wraps ? longestWord : longestLine) + cellPadding + slack;
+            var idealWidth = Math.Max(headerWidth, longestLine + cellPadding + slack);
+            var cap = wraps ? wrappedCap : singleLineCap;
+
+            column.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+            column.MinimumWidth = Math.Min(cap, Math.Max(headerWidth, contentMinimum));
+            column.FillWeight = Math.Max(1, Math.Min(idealWidth, cap));
+        }
+    }
+
     internal static string Money(decimal value) => TenantCurrencyFormatter.Format(value);
+
+    internal static string Rate(decimal rate, string? calculationType) =>
+        TenantCurrencyFormatter.FormatRuleRate(rate, calculationType);
+
+    /// <summary>One sentence per issue, so a stored note block reads as a list.</summary>
+    internal static IReadOnlyList<string> SplitIssues(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return [];
+
+        var parts = text
+            .Split(". ", StringSplitOptions.RemoveEmptyEntries)
+            .Select(part => part.Trim())
+            .Where(part => part.Length > 0)
+            .Select(part => part.EndsWith('.') ? part : part + ".")
+            .ToList();
+
+        return parts.Count == 0 ? [text.Trim()] : parts;
+    }
+
+    /// <summary>
+    /// Where the user fixes a payroll issue. The text comes from the calculation, so the actual
+    /// dates and missing inputs stay in front of the user; this only adds the destination.
+    /// </summary>
+    internal static string FixHint(string notes)
+    {
+        var text = notes.ToLowerInvariant();
+        if (text.Contains("need finalized attendance") || text.Contains("not finalized"))
+            return "Where to fix: Attendance - finalize the dates above, then calculate this run again.";
+        if (text.Contains("pay version") || text.Contains("pay rate"))
+            return "Where to fix: Payroll Officer > Employees & pay - add a rate from the date above, then calculate this run again.";
+        if (text.Contains("work schedule") || text.Contains("scheduled workday"))
+            return "Where to fix: Work schedules - assign a schedule that covers these dates, then calculate this run again.";
+        if (text.Contains("overtime rule") || text.Contains("statutory"))
+            return "Where to fix: Pay rules - add the missing rule for this period, then calculate this run again.";
+        if (text.Contains("hours recorded") || text.Contains("exceed the schedule"))
+            return "Where to review: Attendance - compare the recorded hours with the assigned schedule.";
+        return "Where to fix: review the item above, then calculate this run again.";
+    }
+
+    /// <summary>
+    /// The message shown when a run cannot be finalized: the pay period, each blocking employee,
+    /// the exact issue from the calculation, and where to fix it.
+    /// </summary>
+    internal static string BlockingIssuesMessage(
+        PayrollRunRowDto run, IReadOnlyList<PayrollRunEmployeeDto> employees)
+    {
+        var text = new System.Text.StringBuilder();
+        text.AppendLine(
+            $"Run {run.Number} covers {run.PeriodStart:d MMM yyyy} to {run.PeriodEnd:d MMM yyyy}.");
+        text.AppendLine(
+            $"{employees.Count} employee(s) block finalizing. Their pay is not calculated until the " +
+            "items below are fixed.");
+
+        foreach (var employee in employees)
+        {
+            text.AppendLine();
+            text.AppendLine($"{employee.EmployeeName} ({employee.EmployeeNumber}) · {employee.BranchName}");
+            foreach (var issue in SplitIssues(employee.Notes))
+                text.AppendLine("  • " + issue);
+            text.AppendLine("  " + FixHint(employee.Notes));
+        }
+
+        text.AppendLine();
+        text.AppendLine("After the fixes, calculate this run again, then finalize it.");
+        return text.ToString();
+    }
+
+    /// <summary>A read-only box that shows a full message and scrolls when it is long.</summary>
+    internal static TextBox IssueBox(bool tall = false)
+    {
+        var box = new TextBox
+        {
+            Multiline = true,
+            ReadOnly = true,
+            WordWrap = true,
+            ScrollBars = ScrollBars.Vertical,
+            BorderStyle = BorderStyle.None,
+            BackColor = Color.FromArgb(248, 249, 252),
+            ForeColor = Palette.TextPrimary.Color,
+            Font = new Font("Segoe UI", 9.5F)
+        };
+
+        if (tall)
+            box.Font = new Font("Segoe UI", 10F);
+        return box;
+    }
+
+    /// <summary>A card that shows a long payroll problem in full, with a scrolling text box.</summary>
+    internal static void ShowIssues(IWin32Window? owner, string title, string message)
+    {
+        using var dialog = new PayrollIssuesDialog(title, message);
+        var parent = owner as Form ?? Form.ActiveForm;
+        if (parent is null || parent.IsDisposed || ReferenceEquals(parent, dialog))
+            dialog.ShowDialog();
+        else
+            dialog.ShowDialog(parent);
+    }
+}
+
+/// <summary>
+/// A plain-language payroll problem. The full text is readable and scrollable, so no part of it
+/// is hidden behind an ellipsis. Errors say that they block finalizing; warnings do not.
+/// </summary>
+internal sealed class PayrollIssuesDialog : Form
+{
+    private const int DialogWidth = 620;
+
+    internal PayrollIssuesDialog(string title, string message)
+    {
+        ThreadFlowTheme.Apply(this);
+        DialogChrome.Prepare(this);
+        SuspendLayout();
+
+        var pad = DialogChrome.Pad;
+        var innerWidth = DialogWidth - pad * 2;
+        var bodyTop = DialogChrome.HeaderHeight + 16;
+
+        var scale = DeviceDpi > 0 ? DeviceDpi / 96f : 1f;
+        var workingArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+        var maxHeight = Math.Max(420, (int)((workingArea.Height - 48) / scale));
+        var bodyHeight = Math.Max(
+            140, Math.Min(320, maxHeight - bodyTop - DialogChrome.ButtonHeight - pad - 30));
+
+        var body = new Panel
+        {
+            Location = new Point(pad, bodyTop),
+            Size = new Size(innerWidth, bodyHeight),
+            BackColor = Color.FromArgb(248, 249, 252),
+            Padding = new Padding(10),
+            AutoScroll = true
+        };
+        var text = PayrollUi.IssueBox();
+        text.Dock = DockStyle.Fill;
+        text.Text = message;
+        body.Controls.Add(text);
+
+        var buttonTop = bodyTop + bodyHeight + 20;
+        ClientSize = new Size(DialogWidth, buttonTop + DialogChrome.ButtonHeight + pad);
+
+        var close = new DialogButton("Close", primary: true)
+        {
+            DialogResult = DialogResult.Cancel,
+            Location = new Point(DialogWidth - pad - 110, buttonTop),
+            Size = new Size(110, DialogChrome.ButtonHeight)
+        };
+
+        Controls.AddRange([
+            DialogChrome.CreateHeader(this, title, "Read the full message, then fix the item it names.", DialogWidth),
+            body, close,
+            DialogChrome.CreateDivider(DialogWidth, buttonTop - 12)
+        ]);
+
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        CancelButton = close;
+
+        ResumeLayout(false);
+        PerformLayout();
+    }
 }
 
 /// <summary>A framed field in a card: raised input inside a thin rounded border.</summary>
@@ -766,7 +984,7 @@ internal sealed class PayrollRunDialog : Form
 /// <summary>Records the date, method and reference of an approved run's payment.</summary>
 internal sealed class PaymentDialog : Form
 {
-    private const int DialogWidth = 520;
+    private const int PreferredDialogWidth = 520;
     private readonly DateField _date = new();
     private readonly ComboBox _method = new SelectBox();
     private readonly TextBox _reference = new();
@@ -774,55 +992,98 @@ internal sealed class PaymentDialog : Form
 
     internal RecordPaymentDto? Result { get; private set; }
 
-    internal PaymentDialog()
+    /// <param name="loadRun">
+    /// Reads the run's saved results for the payslip preview. It never recalculates the run or
+    /// records anything. Without it, the dialog has no preview action.
+    /// </param>
+    /// <param name="companyName">Shown at the top of each payslip.</param>
+    internal PaymentDialog(Func<Task<PayrollRunDetailDto>>? loadRun = null, string? companyName = null)
     {
         ThreadFlowTheme.Apply(this);
         DialogChrome.Prepare(this);
         SuspendLayout();
 
         const int pad = DialogChrome.Pad;
-        var innerWidth = DialogWidth - pad * 2;
+        var scale = DeviceDpi > 0 ? DeviceDpi / 96f : 1f;
+        var workingArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+        var maxWidth = Math.Max(330, (int)((workingArea.Width - 48) / scale));
+        var maxHeight = Math.Max(260, (int)((workingArea.Height - 48) / scale));
+        var width = Math.Min(PreferredDialogWidth, maxWidth);
+        var innerWidth = width - pad * 2;
         var bodyTop = DialogChrome.HeaderHeight + 16;
 
         _date.Value = DateTime.Today;
         _method.Items.AddRange(["Bank transfer", "Cash", "Check", "Other"]);
         _method.SelectedIndex = 0;
 
-        const int columnWidth = 220;
+        const int columnGap = 16;
+        var useTwoColumns = innerWidth >= 456 && maxHeight >= 386;
+        var bodyWidth = innerWidth;
+        var scrollSafeWidth = Math.Max(1, bodyWidth - 24);
+        var columnWidth = useTwoColumns
+            ? (scrollSafeWidth - columnGap) / 2
+            : scrollSafeWidth;
+
+        var body = new Panel
+        {
+            Location = new Point(pad, bodyTop),
+            Size = new Size(bodyWidth, 160),
+            BackColor = DialogChrome.SurfaceColor,
+            AutoScroll = true
+        };
+
         var dateCaption = PayrollUi.Caption("Payment date");
-        dateCaption.Location = new Point(pad, bodyTop);
+        dateCaption.Location = Point.Empty;
         dateCaption.Size = new Size(columnWidth, 20);
-        var dateField = new CardField(_date) { Location = new Point(pad, bodyTop + 22), Size = new Size(columnWidth, 38) };
+        var dateField = new CardField(_date) { Location = new Point(0, 22), Size = new Size(columnWidth, 38) };
 
         var methodCaption = PayrollUi.Caption("Method");
-        methodCaption.Location = new Point(pad + columnWidth + 16, bodyTop);
+        var methodTop = useTwoColumns ? 0 : 78;
+        var methodX = useTwoColumns ? columnWidth + columnGap : 0;
+        methodCaption.Location = new Point(methodX, methodTop);
         methodCaption.Size = new Size(columnWidth, 20);
         var methodField = new CardField(_method)
         {
-            Location = new Point(pad + columnWidth + 16, bodyTop + 22),
+            Location = new Point(methodX, methodTop + 22),
             Size = new Size(columnWidth, 38)
         };
 
+        var referenceTop = useTwoColumns ? 78 : 156;
         var refCaption = PayrollUi.Caption("Reference (optional)");
-        refCaption.Location = new Point(pad, bodyTop + 78);
-        refCaption.Size = new Size(innerWidth, 20);
+        refCaption.Location = new Point(0, referenceTop);
+        refCaption.Size = new Size(scrollSafeWidth, 20);
         var refField = new CardField(_reference)
         {
-            Location = new Point(pad, bodyTop + 100),
-            Size = new Size(innerWidth, 38)
+            Location = new Point(0, referenceTop + 22),
+            Size = new Size(scrollSafeWidth, 38)
         };
+        body.Controls.AddRange([dateCaption, dateField, methodCaption, methodField, refCaption, refField]);
 
-        var buttonTop = bodyTop + 100 + 38 + 26;
-        ClientSize = new Size(DialogWidth, buttonTop + DialogChrome.ButtonHeight + pad);
+        // Leave a clear gap below the reference field for the validation message and divider.
+        var contentHeight = referenceTop + 22 + 38 + 24;
+
+        // The preview sits at the left of the footer, or on its own row when the card is narrow.
+        var previewWidth = DialogChrome.MeasureButtonWidth("Preview payslips");
+        var previewOnOwnRow = loadRun is not null && innerWidth < 160 + 12 + 110 + 12 + previewWidth;
+        var previewRow = previewOnOwnRow ? DialogChrome.ButtonHeight + 12 : 0;
+
+        var desiredHeight = bodyTop + contentHeight + 50 + previewRow + DialogChrome.ButtonHeight + pad;
+        var height = Math.Min(desiredHeight, maxHeight);
+        ClientSize = new Size(width, height);
+
+        var buttonTop = height - pad - DialogChrome.ButtonHeight;
+        var dividerTop = buttonTop - 28 - previewRow;
+        body.Size = new Size(bodyWidth, Math.Max(1, dividerTop - 20 - bodyTop));
+        body.AutoScrollMinSize = new Size(0, contentHeight);
 
         _error.Font = DialogChrome.SubtitleFont;
         _error.ForeColor = Color.FromArgb(185, 28, 28);
-        _error.Location = new Point(pad, buttonTop - 22);
+        _error.Location = new Point(pad, dividerTop + 6);
         _error.Size = new Size(innerWidth, 18);
 
         var record = new DialogButton("Record payment", primary: true)
         {
-            Location = new Point(DialogWidth - pad - 160, buttonTop),
+            Location = new Point(width - pad - 160, buttonTop),
             Size = new Size(160, DialogChrome.ButtonHeight)
         };
         record.Click += (_, _) =>
@@ -851,11 +1112,56 @@ internal sealed class PaymentDialog : Form
 
         Controls.AddRange([
             DialogChrome.CreateHeader(
-                this, "Record payment", "The run becomes Paid; closing it afterwards makes it immutable.", DialogWidth),
-            dateCaption, dateField, methodCaption, methodField, refCaption, refField,
+                this, "Record payment", "The run becomes Paid; closing it afterwards makes it immutable.", width),
+            body,
             _error, record, cancel,
-            DialogChrome.CreateDivider(DialogWidth, buttonTop - 28)
+            DialogChrome.CreateDivider(width, dividerTop)
         ]);
+
+        if (loadRun is not null)
+        {
+            // Opens the payslips of the run's saved results. It has no DialogResult, so coming
+            // back leaves this card open with the date, method and reference as entered.
+            var preview = new DialogButton("Preview payslips", primary: false)
+            {
+                Location = new Point(pad, previewOnOwnRow ? buttonTop - previewRow : buttonTop),
+                Size = new Size(previewWidth, DialogChrome.ButtonHeight)
+            };
+            preview.Click += async (_, _) =>
+            {
+                preview.Enabled = false;
+                _error.Text = string.Empty;
+                try
+                {
+                    var detail = await loadRun();
+                    if (IsDisposed)
+                        return;
+
+                    if (detail.Employees.Count == 0)
+                    {
+                        _error.Text = "This run has no employees to print payslips for.";
+                        return;
+                    }
+
+                    using var sheets = new PayslipPreviewDialog(new PayslipSource(
+                        detail.Run,
+                        detail.Employees,
+                        string.IsNullOrWhiteSpace(companyName) ? "ThreadFlow" : companyName));
+                    sheets.ShowDialog(this);
+                }
+                catch (Exception exception)
+                {
+                    if (!IsDisposed)
+                        _error.Text = "The payslips could not be loaded: " + exception.Message;
+                }
+                finally
+                {
+                    if (!IsDisposed)
+                        preview.Enabled = true;
+                }
+            };
+            Controls.Add(preview);
+        }
 
         AutoScaleDimensions = new SizeF(96f, 96f);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -871,10 +1177,20 @@ internal sealed class PaymentDialog : Form
 /// <summary>The run summary, branch breakdown, employee rows and per-employee line items.</summary>
 internal sealed class PayrollRunDetailsDialog : Form
 {
+    private const int DialogWidth = 1000;
+    private const int PreferredHeight = 900;
+    private const int MinimumVisibleEmployeeRows = 6;
+    private const int ItemGridHeight = 130;
+    private const int IssueBoxHeight = 96;
+    private const int TableSectionGap = 28;
+
     private readonly DataGridView _employees = PayrollUi.Grid();
     private readonly DataGridView _items = PayrollUi.Grid();
-    private readonly Label _notes = PayrollUi.Muted(string.Empty);
+    private readonly TextBox _notes = PayrollUi.IssueBox();
     private readonly Label _summary = PayrollUi.Muted(string.Empty);
+    private readonly Label _issueLine = new();
+    private readonly Label _branchSummary = PayrollUi.Muted(string.Empty);
+    private readonly Label _notesCaption = PayrollUi.Caption("ISSUES AND WHERE TO FIX (SELECTED EMPLOYEE)");
     private readonly PayrollRunDetailDto _detail;
 
     internal PayrollRunDetailsDialog(PayrollRunDetailDto detail)
@@ -885,10 +1201,21 @@ internal sealed class PayrollRunDetailsDialog : Form
         DialogChrome.Prepare(this);
         SuspendLayout();
 
-        const int width = 980;
-        const int pad = DialogChrome.Pad;
+        var owner = Form.ActiveForm;
+        var screen = owner is null ? Screen.FromPoint(Cursor.Position) : Screen.FromControl(owner);
+        var workingArea = screen.WorkingArea;
+        var dpi = owner is not null && owner.DeviceDpi > 0
+            ? owner.DeviceDpi
+            : (DeviceDpi > 0 ? DeviceDpi : 96);
+        var scale = dpi / 96f;
+        var availableWidth = (int)Math.Floor((workingArea.Width - 48) / scale);
+        var availableHeight = (int)Math.Floor((workingArea.Height - 48) / scale);
+        var width = Math.Min(DialogWidth, Math.Max(1, availableWidth));
+        var height = Math.Min(PreferredHeight, Math.Max(1, availableHeight));
+        var pad = DialogChrome.Pad;
         var innerWidth = width - pad * 2;
-        var bodyTop = DialogChrome.HeaderHeight + 14;
+        var contentWidth = Math.Max(1, innerWidth - SystemInformation.VerticalScrollBarWidth - 4);
+        var bodyTop = DialogChrome.HeaderHeight;
 
         PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.EmployeeNumber), "Employee no.", 90, 80);
         PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.EmployeeName), "Employee", 150, 130);
@@ -899,18 +1226,34 @@ internal sealed class PayrollRunDetailsDialog : Form
         PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.GrossPay), "Gross", 90, 80, "C2", alignRight: true);
         PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.Deductions), "Deductions", 90, 80, "C2", alignRight: true);
         PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.NetPay), "Net pay", 90, 80, "C2", alignRight: true);
-        PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.Status), "Status", 80, 70);
+        PayrollUi.AddColumn(_employees, nameof(PayrollRunEmployeeDto.StatusLabel), "Status", 80, 70);
 
         PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.Code), "Code", 60, 55);
         PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.Name), "Component", 130, 100);
         PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.KindLabel), "Kind", 80, 70);
-        PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.CalculationType), "Rule", 90, 80);
-        PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.Rate), "Rate", 70, 60, "N4", alignRight: true);
-        PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.Amount), "Amount", 80, 70, "C2", alignRight: true);
-        PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.RuleVersion), "Rule version", 140, 100);
+        PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.RuleLabel), "Rule", 100, 90);
+        PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.RateText), "Rate", 110, 90, alignRight: true);
+        PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.Amount), "Amount", 90, 80, "C2", alignRight: true);
+        PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.RuleVersion), "Rule version", 150, 110, wrap: true);
 
         _employees.DataSource = detail.Employees;
         _employees.SelectionChanged += (_, _) => ShowItems();
+        _employees.CellFormatting += (_, e) =>
+        {
+            if (e.RowIndex < 0 || _employees.Columns[e.ColumnIndex].Name != nameof(PayrollRunEmployeeDto.StatusLabel))
+                return;
+
+            if (_employees.Rows[e.RowIndex].DataBoundItem is not PayrollRunEmployeeDto employee)
+                return;
+
+            if (employee.IsError)
+                e.CellStyle.ForeColor = Color.FromArgb(185, 28, 28);
+            else if (employee.IsWarning)
+                e.CellStyle.ForeColor = Color.FromArgb(146, 90, 12);
+
+            e.Value = employee.IsError ? "Error" : employee.IsWarning ? "Warning" : "Ready";
+            e.FormattingApplied = true;
+        };
         _employees.CellDoubleClick += (_, e) =>
         {
             if (e.RowIndex >= 0 && _employees.Rows[e.RowIndex].DataBoundItem is PayrollRunEmployeeDto employee)
@@ -922,71 +1265,147 @@ internal sealed class PayrollRunDetailsDialog : Form
 
         var run = detail.Run;
         Text = $"Payroll {run.Number}";
-        ClientSize = new Size(width, 720);
+        ClientSize = new Size(width, height);
         WindowState = FormWindowState.Normal;
 
         var summaryText =
             $"{run.PeriodStart:MMM d} – {run.PeriodEnd:MMM d, yyyy}   ·   Pay date {run.PayDate:MMM d, yyyy}   ·   " +
             $"{run.Status}   ·   {run.EmployeeCount} employee(s)   ·   Gross {PayrollUi.Money(run.GrossTotal)}   ·   " +
             $"Deductions {PayrollUi.Money(run.DeductionTotal)}   ·   Net {PayrollUi.Money(run.NetTotal)}" +
-            (run.ExceptionCount > 0 ? $"   ·   {run.ExceptionCount} exception(s)" : string.Empty) +
+            (run.ExceptionCount > 0 ? $"   ·   {run.ExceptionCount} employee(s) with an issue" : string.Empty) +
             (run.DecisionNote.Length > 0 ? $"   ·   Owner note: {run.DecisionNote}" : string.Empty) +
             (run.AdjustmentNote.Length > 0 ? $"   ·   Adjustment: {run.AdjustmentNote}" : string.Empty);
 
         _summary.Text = summaryText;
         _summary.Font = new Font("Segoe UI", 9.5F);
-        _summary.AutoEllipsis = true;
-        _summary.Location = new Point(pad, bodyTop);
-        _summary.Size = new Size(innerWidth, 22);
+        _summary.TextAlign = ContentAlignment.TopLeft;
+        _summary.AutoEllipsis = false;
+        var y = 12;
+        var summaryHeight = DialogChrome.MeasureWrappedHeight(summaryText, _summary.Font, contentWidth);
+        _summary.Location = new Point(pad, y);
+        _summary.Size = new Size(contentWidth, summaryHeight);
+        y += summaryHeight + 8;
+
+        var notes = detail.Employees.Where(employee => employee.IsError || employee.IsWarning).ToList();
+        var errorCount = notes.Count(employee => employee.IsError);
+        var warningCount = notes.Count(employee => employee.IsWarning);
+        _issueLine.AutoSize = false;
+        _issueLine.Font = new Font("Segoe UI Semibold", 9.5F);
+        _issueLine.BackColor = Color.Transparent;
+        _issueLine.TextAlign = ContentAlignment.TopLeft;
+        _issueLine.Text = errorCount == 0 && warningCount == 0
+            ? "No issues found. Every employee is ready for this run."
+            : $"{errorCount} employee(s) have errors that block finalizing" +
+              (errorCount > 0 ? " (their pay is not calculated yet)" : string.Empty) +
+              $" · {warningCount} employee(s) have warnings to review. Warnings do not block finalizing and do not zero the pay.";
+        _issueLine.ForeColor = errorCount > 0
+            ? Color.FromArgb(185, 28, 28)
+            : warningCount > 0 ? Color.FromArgb(146, 90, 12) : DialogChrome.MutedColor;
+        // The issue summary wraps in full rather than ending in an ellipsis.
+        var issueHeight = DialogChrome.MeasureWrappedHeight(_issueLine.Text, _issueLine.Font, contentWidth);
+        _issueLine.Location = new Point(pad, y);
+        _issueLine.Size = new Size(contentWidth, issueHeight);
+        y += issueHeight + 12;
 
         var employeeCaption = PayrollUi.Caption("EMPLOYEES");
-        employeeCaption.Location = new Point(pad, bodyTop + 26);
-        employeeCaption.Size = new Size(innerWidth, 20);
+        employeeCaption.Location = new Point(pad, y);
+        employeeCaption.Size = new Size(contentWidth, 20);
+        y += 26;
 
-        _employees.Location = new Point(pad, bodyTop + 48);
-        _employees.Size = new Size(innerWidth, 250);
+        var employeesTop = y;
+        var visibleEmployeeRows = Math.Min(MinimumVisibleEmployeeRows, Math.Max(1, detail.Employees.Count));
+        var visibleEmployeeHeight = 0;
+        for (var index = 0; index < Math.Min(visibleEmployeeRows, _employees.Rows.Count); index++)
+            visibleEmployeeHeight += Math.Max(_employees.RowTemplate.Height, _employees.Rows[index].Height);
+        if (visibleEmployeeHeight == 0)
+            visibleEmployeeHeight = visibleEmployeeRows * _employees.RowTemplate.Height;
+        var employeeGridHeight = _employees.ColumnHeadersHeight + visibleEmployeeHeight +
+            SystemInformation.HorizontalScrollBarHeight + 4;
+        _employees.Location = new Point(pad, employeesTop);
+        _employees.Size = new Size(contentWidth, employeeGridHeight);
         _employees.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        y += employeeGridHeight + TableSectionGap;
 
-        var itemCaption = PayrollUi.Caption("PAY BREAKDOWN FOR THE SELECTED EMPLOYEE");
-        itemCaption.Location = new Point(pad, bodyTop + 304);
-        itemCaption.Size = new Size(innerWidth, 20);
-
-        _items.Location = new Point(pad, bodyTop + 328);
-        _items.Size = new Size(innerWidth, 140);
-        _items.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-
-        _notes.Location = new Point(pad, bodyTop + 486);
-        _notes.Size = new Size(innerWidth, 48);
-        _notes.AutoEllipsis = true;
-
-        var close = new DialogButton("Close", primary: true)
-        {
-            DialogResult = DialogResult.Cancel,
-            Location = new Point(width - pad - 110, 640),
-            Size = new Size(110, DialogChrome.ButtonHeight),
-            Anchor = AnchorStyles.Bottom | AnchorStyles.Right
-        };
-
-        var branchSummary = detail.Branches.Count == 0
+        var branchText = detail.Branches.Count == 0
             ? string.Empty
             : "Branch totals: " + string.Join(
                 "   ·   ",
                 detail.Branches.Select(branch =>
                     $"{branch.BranchName}: {PayrollUi.Money(branch.Net)} net ({branch.EmployeeCount})"));
+        _branchSummary.Text = branchText;
+        _branchSummary.Font = new Font("Segoe UI", 9.5F);
+        _branchSummary.TextAlign = ContentAlignment.TopLeft;
+        _branchSummary.AutoEllipsis = false;
+        var branchHeight = string.IsNullOrWhiteSpace(branchText)
+            ? 0
+            : DialogChrome.MeasureWrappedHeight(branchText, _branchSummary.Font, contentWidth);
 
-        var branchLabel = PayrollUi.Muted(branchSummary);
-        branchLabel.Location = new Point(pad, bodyTop + 466);
-        branchLabel.Size = new Size(innerWidth, 20);
-        branchLabel.AutoEllipsis = true;
+        var itemCaption = PayrollUi.Caption("PAY BREAKDOWN FOR THE SELECTED EMPLOYEE");
+        itemCaption.Location = new Point(pad, y);
+        itemCaption.Size = new Size(contentWidth, 20);
+        y += 24;
+
+        _items.Location = new Point(pad, y);
+        _items.Size = new Size(contentWidth, ItemGridHeight);
+        _items.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        y += ItemGridHeight + TableSectionGap;
+
+        _notesCaption.Location = new Point(pad, y);
+        _notesCaption.Size = new Size(contentWidth, 20);
+        y += 24;
+
+        _notes.Location = new Point(pad, y);
+        _notes.Size = new Size(contentWidth, IssueBoxHeight);
+        _notes.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        y += IssueBoxHeight + 14;
+
+        if (branchHeight > 0)
+        {
+            _branchSummary.Location = new Point(pad, y);
+            _branchSummary.Size = new Size(contentWidth, branchHeight);
+            _branchSummary.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        }
+
+        var closeTop = height - pad - DialogChrome.ButtonHeight;
+        var dividerTop = closeTop - 14;
+        var bodyHeight = Math.Max(1, dividerTop - bodyTop);
+        var body = new Panel
+        {
+            Location = new Point(0, bodyTop),
+            Size = new Size(width, bodyHeight),
+            BackColor = DialogChrome.SurfaceColor,
+            AutoScroll = true,
+            Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+            AutoScrollMinSize = new Size(0, y + branchHeight + pad)
+        };
+        var bodyControls = new List<Control>
+        {
+            _summary, _issueLine, employeeCaption, _employees, itemCaption, _items,
+            _notesCaption, _notes
+        };
+        if (branchHeight > 0)
+            bodyControls.Add(_branchSummary);
+        body.Controls.AddRange(bodyControls.ToArray());
+
+        var close = new DialogButton("Close", primary: true)
+        {
+            DialogResult = DialogResult.Cancel,
+            Location = new Point(width - pad - 110, closeTop),
+            Size = new Size(110, DialogChrome.ButtonHeight),
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Right
+        };
+
+        var divider = DialogChrome.CreateDivider(width, dividerTop);
+        divider.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+        var header = DialogChrome.CreateHeader(
+            this,
+            $"Payroll {run.Number}",
+            "Totals, branch split and stored inputs. Double-click an employee for their private payslip.",
+            width);
+        header.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
         Controls.AddRange([
-            DialogChrome.CreateHeader(
-                this,
-                $"Payroll {run.Number}",
-                "Totals, branch split and stored inputs. Double-click an employee for their private payslip.",
-                width),
-            _summary, employeeCaption, _employees, itemCaption, _items, branchLabel, _notes, close,
-            DialogChrome.CreateDivider(width, 628)
+            header, body, divider, close
         ]);
 
         AutoScaleDimensions = new SizeF(96f, 96f);
@@ -997,7 +1416,20 @@ internal sealed class PayrollRunDetailsDialog : Form
         ResumeLayout(false);
         PerformLayout();
 
+        Shown += (_, _) => KeepWithinWorkingArea();
         ShowItems();
+    }
+
+    private void KeepWithinWorkingArea()
+    {
+        var area = Screen.FromControl(this).WorkingArea;
+        var maxLeft = Math.Max(area.Left, area.Right - Width);
+        var maxTop = Math.Max(area.Top, area.Bottom - Height);
+        var left = Math.Clamp(Left, area.Left, maxLeft);
+        var top = Math.Clamp(Top, area.Top, maxTop);
+
+        if (left != Left || top != Top)
+            Location = new Point(left, top);
     }
 
     private void ShowItems()
@@ -1006,13 +1438,38 @@ internal sealed class PayrollRunDetailsDialog : Form
         {
             _items.DataSource = null;
             _notes.Text = string.Empty;
+            _notesCaption.Text = "ISSUES AND WHERE TO FIX";
             return;
         }
 
         _items.DataSource = employee.Items;
-        _notes.Text = string.IsNullOrWhiteSpace(employee.Notes)
-            ? $"Trace: {employee.CompensationSource}; {employee.AttendanceRecords} locked attendance entr{(employee.AttendanceRecords == 1 ? "y" : "ies")}."
-            : $"{employee.Notes}  Trace: {employee.CompensationSource}; {employee.AttendanceRecords} locked attendance entr{(employee.AttendanceRecords == 1 ? "y" : "ies")}.";
+        _notesCaption.Text =
+            $"ISSUES AND WHERE TO FIX · {employee.EmployeeName} ({employee.EmployeeNumber})";
+
+        var lines = new List<string>();
+        var issues = PayrollUi.SplitIssues(employee.Notes);
+        if (employee.IsError)
+        {
+            lines.Add("Error: this employee blocks finalizing and their pay is not calculated yet.");
+            lines.AddRange(issues.Select(issue => "• " + issue));
+        }
+        else if (employee.IsWarning)
+        {
+            lines.Add("Warning: review this. It does not block finalizing and did not zero the pay.");
+            lines.AddRange(issues.Select(issue => "• " + issue));
+        }
+        else
+            lines.Add("No issues for this employee.");
+
+        if (issues.Count > 0)
+            lines.Add(string.Empty);
+        lines.Add(PayrollUi.FixHint(employee.Notes));
+        lines.Add(
+            $"Trace: {employee.CompensationSource}; {employee.AttendanceRecords} locked attendance " +
+            $"entr{(employee.AttendanceRecords == 1 ? "y" : "ies")}.");
+
+        _notes.Text = string.Join(Environment.NewLine, lines);
+        _notes.SelectionStart = 0;
     }
 }
 
@@ -1034,8 +1491,10 @@ internal sealed class PayslipDialog : Form
 
         PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.Name), "Component", 140, 110);
         PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.KindLabel), "Kind", 80, 70);
+        PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.RuleLabel), "Rule", 100, 90);
+        PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.RateText), "Rate", 100, 85, alignRight: true);
         PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.Amount), "Amount", 80, 70, "C2", alignRight: true);
-        PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.RuleVersion), "Rule version", 130, 90);
+        PayrollUi.AddColumn(_items, nameof(PayrollRunItemDto.RuleVersion), "Rule version", 130, 90, wrap: true);
         _items.DataSource = employee.Items;
 
         var run = detail.Run;

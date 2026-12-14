@@ -125,9 +125,9 @@ public sealed partial class HumanResourcesForm
         AddGridColumn(_payrollGrid, nameof(PayrollRunRowDto.PeriodEnd), "Period end", fit, 100, 90, "d");
         AddGridColumn(_payrollGrid, nameof(PayrollRunRowDto.PayDate), "Pay date", fit, 95, 85, "d");
         AddGridColumn(_payrollGrid, nameof(PayrollRunRowDto.EmployeeCount), "Employees", fit, 90, 80, "N0", alignRight: true);
-        AddGridColumn(_payrollGrid, nameof(PayrollRunRowDto.GrossTotal), "Gross", fill, 110, 90, "N2", alignRight: true);
-        AddGridColumn(_payrollGrid, nameof(PayrollRunRowDto.DeductionTotal), "Deductions", fill, 105, 90, "N2", alignRight: true);
-        AddGridColumn(_payrollGrid, nameof(PayrollRunRowDto.NetTotal), "Net", fill, 110, 90, "N2", alignRight: true);
+        AddGridColumn(_payrollGrid, nameof(PayrollRunRowDto.GrossTotal), "Gross", fill, 110, 90, "C2", alignRight: true);
+        AddGridColumn(_payrollGrid, nameof(PayrollRunRowDto.DeductionTotal), "Deductions", fill, 105, 90, "C2", alignRight: true);
+        AddGridColumn(_payrollGrid, nameof(PayrollRunRowDto.NetTotal), "Net", fill, 110, 90, "C2", alignRight: true);
         AddGridColumn(_payrollGrid, nameof(PayrollRunRowDto.Status), StatusColumn, fit, 100, 90);
     }
 
@@ -188,7 +188,8 @@ public sealed partial class HumanResourcesForm
         }
         catch (Exception exception)
         {
-            SetHint(_payrollHint, exception.Message, isError: true);
+            SetHint(_payrollHint, "The payroll run was not created. See the message.", isError: true);
+            PayrollUi.ShowIssues(this, "The payroll run was not created", exception.Message);
         }
     }
 
@@ -199,7 +200,14 @@ public sealed partial class HumanResourcesForm
 
         try
         {
-            var detail = await _payrollApi.GetPayrollRunAsync(run.Id);
+            // Draft runs store a calculation snapshot. Refresh that snapshot before showing it so
+            // attendance or pay changes made since the last calculation are reflected here.
+            var detail = run.Status is "Draft" or "Returned"
+                ? await _payrollApi.CalculatePayrollRunAsync(run.Id)
+                : await _payrollApi.GetPayrollRunAsync(run.Id);
+            if (run.Status is "Draft" or "Returned")
+                await RefreshPayrollAsync();
+
             using var dialog = new PayrollRunDetailsDialog(detail);
             dialog.ShowDialog(this);
         }
@@ -221,7 +229,8 @@ public sealed partial class HumanResourcesForm
         }
         catch (Exception exception)
         {
-            SetHint(_payrollHint, exception.Message, isError: true);
+            SetHint(_payrollHint, $"Run {run.Number} was not calculated. See the message.", isError: true);
+            PayrollUi.ShowIssues(this, $"Run {run.Number} was not calculated", exception.Message);
         }
     }
 
@@ -229,6 +238,32 @@ public sealed partial class HumanResourcesForm
     {
         if (SelectedRun() is not { } run)
             return;
+
+        // Recalculate editable runs so attendance and pay changes since the last snapshot are
+        // included before validating the finalization request.
+        try
+        {
+            var detail = await _payrollApi.CalculatePayrollRunAsync(run.Id);
+            await RefreshPayrollAsync();
+            var blocking = detail.Employees.Where(employee => employee.IsError).ToList();
+            if (blocking.Count > 0)
+            {
+                SetHint(
+                    _payrollHint,
+                    $"Run {run.Number} has {blocking.Count} employee(s) with errors. Fix the items shown, then try finalizing again.",
+                    isError: true);
+                PayrollUi.ShowIssues(
+                    this,
+                    $"Run {run.Number} cannot be finalized yet",
+                    PayrollUi.BlockingIssuesMessage(run, blocking));
+                return;
+            }
+        }
+        catch (Exception exception)
+        {
+            SetHint(_payrollHint, exception.Message, isError: true);
+            return;
+        }
 
         using (var confirm = new ConfirmDialog(
             "ThreadFlow",
@@ -247,7 +282,8 @@ public sealed partial class HumanResourcesForm
         }
         catch (Exception exception)
         {
-            SetHint(_payrollHint, exception.Message, isError: true);
+            SetHint(_payrollHint, $"Run {run.Number} was not finalized. See the message.", isError: true);
+            PayrollUi.ShowIssues(this, $"Run {run.Number} cannot be finalized yet", exception.Message);
         }
     }
 
@@ -262,7 +298,10 @@ public sealed partial class HumanResourcesForm
             return;
         }
 
-        using var dialog = new PaymentDialog();
+        // The payslip preview reads the run as saved; it does not recalculate or record anything.
+        using var dialog = new PaymentDialog(
+            () => _payrollApi.GetPayrollRunAsync(run.Id),
+            ApiSession.Current?.User.TenantCode);
         if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Result is not { } payment)
             return;
 

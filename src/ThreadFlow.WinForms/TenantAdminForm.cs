@@ -89,6 +89,9 @@ public sealed class TenantAdminForm : Form
     private readonly TextBox _receiptFooter = new();
     private readonly ComboBox _currency = new SelectBox();
     private readonly RoundedButton _saveSettings = MakePrimaryButton("Save company settings");
+    private readonly RoundedButton _openFinanceSetup = MakeSecondaryButton("Open finance setup");
+    private readonly RoundedButton _openFinanceReports = MakeSecondaryButton("View finance (all branches)");
+    private readonly bool _financeEnabled;
     private readonly Label _settingsStatus = new();
 
     // Window shell (same pieces as the platform admin screen).
@@ -149,6 +152,9 @@ public sealed class TenantAdminForm : Form
             user.CompanySize,
             "Medium",
             StringComparison.OrdinalIgnoreCase);
+        // Finance is offered on the Small and Medium plans, like the workforce modules.
+        _financeEnabled = _branchAssignmentsEnabled ||
+            string.Equals(user.CompanySize, "Small", StringComparison.OrdinalIgnoreCase);
         _employeeRole.SelectedIndexChanged += (_, _) => UpdateBranchPickerState();
         _assignBranch.Click += async (_, _) => await AssignSelectedEmployeeBranchAsync();
 
@@ -515,6 +521,10 @@ public sealed class TenantAdminForm : Form
         AddSettingsField("Receipt header", _receiptHeader, 0, top, full);
         top += rowHeight;
         AddSettingsField("Receipt footer", _receiptFooter, 0, top, full);
+        top += rowHeight + 14;
+
+        if (_financeEnabled)
+            AddFinanceSection(ref top, full);
 
         _settingsFooterDivider.BackColor = BrandTints.iceBlue.Color;
         _settingsFooterDivider.Location = new Point(ContentLeft, FormHeight - 88);
@@ -532,6 +542,56 @@ public sealed class TenantAdminForm : Form
         _saveSettings.Click += async (_, _) => await SaveSettingsAsync();
 
         _settingsPageControls = [_settingsScroll, _settingsFooterDivider, _settingsStatus, _saveSettings];
+    }
+
+    /// <summary>
+    /// Finance setup lives in its own card because it has several lists (accounts, posting
+    /// rules, tax rates, opening balances); the consolidated view opens the Finance workspace
+    /// read-only with every branch available.
+    /// </summary>
+    private void AddFinanceSection(ref int top, int width)
+    {
+        AddSectionTitle("Finance", ref top);
+        var text = _branchAssignmentsEnabled
+            ? "Fiscal year, accounts, posting rules, tax rates and opening balances. Every branch uses the same accounts; " +
+              "Finance Officers work only on their assigned branch, and you can view each branch or all branches together."
+            : "Fiscal year, accounts, posting rules, tax rates and opening balances. Finance Officers work company-wide.";
+        var note = new Label
+        {
+            Text = text,
+            Font = SubtitleFont,
+            ForeColor = Palette.TextSecondary.Color,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            Location = new Point(0, top),
+            Size = new Size(width, Theme.DialogChrome.MeasureWrappedHeight(text, SubtitleFont, width) + 4)
+        };
+        _settingsScroll.Controls.Add(note);
+        top = note.Bottom + 10;
+
+        _openFinanceSetup.Location = new Point(0, top);
+        _openFinanceSetup.Size = new Size(220, ButtonHeight);
+        _openFinanceSetup.Click += (_, _) =>
+        {
+            using var dialog = new FinanceSetupDialog();
+            dialog.ShowDialog(this);
+        };
+        _openFinanceReports.Location = new Point(240, top);
+        _openFinanceReports.Size = new Size(260, ButtonHeight);
+        _openFinanceReports.Text = _branchAssignmentsEnabled ? "View finance (all branches)" : "View finance";
+        _openFinanceReports.Click += (_, _) =>
+        {
+            var finance = new FinanceForm(adminView: true);
+            finance.FormClosed += (_, _) =>
+            {
+                if (!IsDisposed)
+                    Show();
+            };
+            finance.Show();
+            Hide();
+        };
+        _settingsScroll.Controls.AddRange([_openFinanceSetup, _openFinanceReports]);
+        top += ButtonHeight + 14;
     }
 
     private void AddSectionTitle(string text, ref int top)
@@ -1081,7 +1141,8 @@ public sealed class TenantAdminForm : Form
                     user.BranchName ?? (user.Roles.Contains("TenantAdmin", StringComparer.OrdinalIgnoreCase) ||
                                         user.Roles.Contains("TenantOwnerManager", StringComparer.OrdinalIgnoreCase) ||
                                         user.Roles.Contains("HROfficer", StringComparer.OrdinalIgnoreCase) ||
-                                        user.Roles.Contains("PayrollOfficer", StringComparer.OrdinalIgnoreCase)
+                                        user.Roles.Contains("PayrollOfficer", StringComparer.OrdinalIgnoreCase) ||
+                                        user.Roles.Contains("FinanceOfficer", StringComparer.OrdinalIgnoreCase)
                         ? "Company-wide"
                         : "Unassigned"),
                     user.InvitationPending ? "Invitation pending" : "Setup complete",
@@ -2809,7 +2870,7 @@ internal static class ThreadFlowRoleLabels
 {
     public static bool RequiresBranchAssignment(string role) => role is
         "SalesClerk" or "CustomerServiceAgent" or "InventoryPurchasingStaff" or "Manufacturing" or
-        "HROfficer" or "PayrollOfficer" or "BranchManager";
+        "HROfficer" or "PayrollOfficer" or "FinanceOfficer" or "BranchManager";
 
     public static string Format(string role) => role switch
     {
@@ -2823,6 +2884,7 @@ internal static class ThreadFlowRoleLabels
         "Manufacturing" => "Manufacturing",
         "HROfficer" => "HR Officer",
         "PayrollOfficer" => "Payroll Officer",
+        "FinanceOfficer" => "Finance Officer",
         _ => role
     };
 }

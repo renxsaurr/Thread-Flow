@@ -47,6 +47,7 @@ internal static class DialogChrome
 
     /// <summary>The page each open card is dimming, so the veil comes down when it closes.</summary>
     private static readonly Dictionary<Form, Form> DimmedPages = new();
+    private static readonly HashSet<Form> PreparedCards = [];
 
     /// <summary>
     /// Turns a form into a card: square-free corners, a white surface, the dimmed backdrop
@@ -54,6 +55,9 @@ internal static class DialogChrome
     /// </summary>
     internal static void Prepare(Form dialog)
     {
+        PreparedCards.Add(dialog);
+        dialog.Disposed += (_, _) => PreparedCards.Remove(dialog);
+
         dialog.BackColor = SurfaceColor;
         dialog.FormBorderStyle = FormBorderStyle.None;
         dialog.StartPosition = FormStartPosition.CenterParent;
@@ -279,7 +283,9 @@ internal static class DialogChrome
         if (Veils.TryGetValue(page, out var existing) && !existing.IsDisposed)
             return existing;
 
-        var veil = new ModalBackdrop(page);
+        // A nested card's veil should follow the rounded edge of its card. A rectangular veil
+        // over a rounded parent exposes a dark square outline around the child dialog.
+        var veil = new ModalBackdrop(page, PreparedCards.Contains(page));
         Veils[page] = veil;
 
         // The veil belongs to the page, so it goes when the page goes.
@@ -411,10 +417,12 @@ internal static class DialogChrome
 internal sealed class ModalBackdrop : Form
 {
     private readonly Form _owner;
+    private readonly bool _clipToRoundedOwner;
 
-    internal ModalBackdrop(Form owner)
+    internal ModalBackdrop(Form owner, bool clipToRoundedOwner)
     {
         _owner = owner;
+        _clipToRoundedOwner = clipToRoundedOwner;
 
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -425,7 +433,7 @@ internal sealed class ModalBackdrop : Form
         // before its alpha is applied.
         AllowTransparency = true;
         Opacity = 0.45;
-        Bounds = owner.Bounds;
+        FollowOwner(null, EventArgs.Empty);
 
         owner.LocationChanged += FollowOwner;
         owner.SizeChanged += FollowOwner;
@@ -461,6 +469,16 @@ internal sealed class ModalBackdrop : Form
             return;
 
         Bounds = _owner.Bounds;
+        if (_clipToRoundedOwner && ClientSize.Width > 0 && ClientSize.Height > 0)
+        {
+            var scale = _owner.DeviceDpi > 0 ? _owner.DeviceDpi / 96f : 1f;
+            using var path = DialogChrome.RoundedRect(
+                new Rectangle(Point.Empty, ClientSize),
+                (int)Math.Round(DialogChrome.Radius * scale));
+            var previous = Region;
+            Region = _owner.Region?.Clone() ?? new Region(path);
+            previous?.Dispose();
+        }
     }
 }
 

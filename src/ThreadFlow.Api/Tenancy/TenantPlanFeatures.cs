@@ -21,6 +21,10 @@ public static class TenantPlanFeatures
     public static bool SupportsWorkforce(string? companySize) =>
         IsSmallOrAbove(companySize);
 
+    /// <summary>Finance and accounting is offered to Small and Medium tenants.</summary>
+    public static bool SupportsFinance(string? companySize) =>
+        IsSmallOrAbove(companySize);
+
     public static bool SupportsBranches(string? companySize) =>
         string.Equals(companySize, "Medium", StringComparison.OrdinalIgnoreCase);
 
@@ -40,6 +44,9 @@ public static class TenantPlanFeatures
         if (string.Equals(role, ThreadFlowRoles.HROfficer, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(role, ThreadFlowRoles.PayrollOfficer, StringComparison.OrdinalIgnoreCase))
             return SupportsWorkforce(companySize);
+
+        if (string.Equals(role, ThreadFlowRoles.FinanceOfficer, StringComparison.OrdinalIgnoreCase))
+            return SupportsFinance(companySize);
 
         return ThreadFlowRoles.TenantAssignableEmployeeRoles.Contains(
             role, StringComparer.OrdinalIgnoreCase);
@@ -86,6 +93,26 @@ public sealed class RequireWorkforceTenantPlanFilter(ICurrentTenantContext curre
         context.Result = new ObjectResult(new
         {
             error = "Workforce management is available on Small and Medium tenant plans."
+        }) { StatusCode = StatusCodes.Status403Forbidden };
+    }
+}
+
+/// <summary>Restricts finance endpoints to Small and Medium tenant plans.</summary>
+public sealed class RequireFinanceTenantPlanAttribute : TypeFilterAttribute
+{
+    public RequireFinanceTenantPlanAttribute() : base(typeof(RequireFinanceTenantPlanFilter)) { }
+}
+
+public sealed class RequireFinanceTenantPlanFilter(ICurrentTenantContext currentTenant) : IAuthorizationFilter
+{
+    public void OnAuthorization(AuthorizationFilterContext context)
+    {
+        if (TenantPlanFeatures.SupportsFinance(currentTenant.CompanySize))
+            return;
+
+        context.Result = new ObjectResult(new
+        {
+            error = "Finance and accounting is available on Small and Medium tenant plans."
         }) { StatusCode = StatusCodes.Status403Forbidden };
     }
 }

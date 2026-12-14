@@ -788,6 +788,21 @@ public static class PayrollLabels
         "hourly" => "Hourly rate",
         _ => value ?? string.Empty
     };
+
+    /// <summary>A rule's calculation type in plain words, for tables and messages.</summary>
+    public static string Calculation(string? value) => value switch
+    {
+        "PercentOfGross" => "Percent of gross",
+        "PercentOfBasic" => "Percent of basic",
+        "FixedAmount" => "Fixed amount",
+        "PerOvertimeHour" => "Per overtime hour",
+        "ScheduledDay" => "Per scheduled day",
+        "Monthly" => "Monthly salary",
+        "Semi-monthly" => "Semi-monthly amount",
+        "Daily" => "Daily rate",
+        "Hourly" => "Hourly rate",
+        _ => value ?? string.Empty
+    };
 }
 
 public sealed record AddCompensationHistoryDto(
@@ -843,7 +858,8 @@ public sealed record PayComponentDto(
 
     public string CurrentRateText => CurrentRate is null
         ? "No rule version"
-        : $"{CurrentRate.CalculationType} {CurrentRate.Rate:0.####}";
+        : $"{PayrollLabels.Calculation(CurrentRate.CalculationType)}: " +
+          TenantCurrencyFormatter.FormatRuleRate(CurrentRate.Rate, CurrentRate.CalculationType);
 }
 
 public sealed record SavePayComponentDto(
@@ -905,6 +921,12 @@ public sealed record PayrollRunItemDto(
         "NonCash" => "Non-cash",
         _ => Kind
     };
+
+    /// <summary>The rule name in plain words, so the table does not show a raw option name.</summary>
+    public string RuleLabel => PayrollLabels.Calculation(CalculationType);
+
+    /// <summary>The rate shown by its calculation type: pesos, or a percentage.</summary>
+    public string RateText => TenantCurrencyFormatter.FormatRuleRate(Rate, CalculationType);
 }
 
 public sealed record PayrollRunEmployeeDto(
@@ -937,6 +959,18 @@ public sealed record PayrollRunEmployeeDto(
     List<PayrollRunItemDto> Items)
 {
     public string PayBasisLabel => PayrollLabels.PayBasis(PayBasis);
+
+    public bool IsError => string.Equals(Status, "Error", StringComparison.Ordinal);
+    public bool IsWarning => string.Equals(Status, "Warning", StringComparison.Ordinal);
+
+    /// <summary>Plain words for the row, so "Error" is never shown on its own.</summary>
+    public string StatusLabel => Status switch
+    {
+        "Error" => "Error - blocks finalizing",
+        "Warning" => "Warning - review",
+        "Ok" => "Ready",
+        _ => Status
+    };
 }
 
 public sealed record PayrollBranchSummaryDto(

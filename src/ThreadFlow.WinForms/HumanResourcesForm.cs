@@ -906,6 +906,7 @@ public sealed partial class HumanResourcesForm : Form
             DefaultCellStyle = new DataGridViewCellStyle
             {
                 Format = format ?? string.Empty,
+                FormatProvider = format == "C2" ? TenantCurrencyFormatter.Culture : null,
                 WrapMode = wrap ? DataGridViewTriState.True : DataGridViewTriState.False,
                 Alignment = alignment
             }

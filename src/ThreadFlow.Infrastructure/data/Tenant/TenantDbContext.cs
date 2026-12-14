@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using ThreadFlow.Domain.Modules.Approvals;
 using ThreadFlow.Domain.Modules.Crm;
+using ThreadFlow.Domain.Modules.Finance;
 using ThreadFlow.Domain.Modules.HumanResources;
 using ThreadFlow.Domain.Modules.Management;
 using ThreadFlow.Domain.Modules.Sales;
@@ -73,6 +74,15 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
     public DbSet<PayrollRunEmployee> PayrollRunEmployees => Set<PayrollRunEmployee>();
     public DbSet<PayrollRunItem> PayrollRunItems => Set<PayrollRunItem>();
     public DbSet<PayrollRunEvent> PayrollRunEvents => Set<PayrollRunEvent>();
+    public DbSet<FinanceSettings> FinanceSettings => Set<FinanceSettings>();
+    public DbSet<FinanceAccount> FinanceAccounts => Set<FinanceAccount>();
+    public DbSet<FinanceAccountMapping> FinanceAccountMappings => Set<FinanceAccountMapping>();
+    public DbSet<TaxCategory> TaxCategories => Set<TaxCategory>();
+    public DbSet<TaxRate> TaxRates => Set<TaxRate>();
+    public DbSet<FinanceOpeningBalance> FinanceOpeningBalances => Set<FinanceOpeningBalance>();
+    public DbSet<JournalEntry> JournalEntries => Set<JournalEntry>();
+    public DbSet<JournalLine> JournalLines => Set<JournalLine>();
+    public DbSet<FinanceBudget> FinanceBudgets => Set<FinanceBudget>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -992,6 +1002,160 @@ public sealed class TenantDbContext(DbContextOptions<TenantDbContext> options) :
             entity.HasIndex(x => x.ProductionOrderId);
             entity.HasIndex(x => x.MaterialId);
             entity.HasOne<InventoryMaterial>().WithMany().HasForeignKey(x => x.MaterialId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        ConfigureFinance(modelBuilder);
+    }
+
+    /// <summary>
+    /// Finance and accounting. Each tenant has its own database, so these tables are isolated by
+    /// tenant; branch tenants tag entries, budgets and opening balances with the branch.
+    /// </summary>
+    private static void ConfigureFinance(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<FinanceSettings>(entity =>
+        {
+            entity.ToTable("FinanceSettings", table => table.HasCheckConstraint(
+                "CK_FinanceSettings_FiscalYearStartMonth", "[FiscalYearStartMonth] BETWEEN 1 AND 12"));
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.BooksStartDate).HasColumnType("date");
+            entity.Property(x => x.LockedThroughDate).HasColumnType("date");
+            entity.Property(x => x.UpdatedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.RowVersion).IsRowVersion();
+        });
+
+        modelBuilder.Entity<FinanceAccount>(entity =>
+        {
+            entity.ToTable("FinanceAccounts", table => table.HasCheckConstraint(
+                "CK_FinanceAccounts_Type",
+                "[Type] IN ('Asset','Liability','Equity','Revenue','Expense')"));
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Code).HasMaxLength(20).IsRequired();
+            entity.HasIndex(x => x.Code).IsUnique();
+            entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.Type).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.CashFlowSection).HasMaxLength(16).IsRequired();
+            entity.HasOne<TaxCategory>().WithMany().HasForeignKey(x => x.TaxCategoryId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<FinanceAccountMapping>(entity =>
+        {
+            entity.ToTable("FinanceAccountMappings");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Key).HasMaxLength(64).IsRequired();
+            entity.HasIndex(x => x.Key).IsUnique();
+            entity.HasOne<FinanceAccount>().WithMany().HasForeignKey(x => x.AccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TaxCategory>(entity =>
+        {
+            entity.ToTable("TaxCategories");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Code).HasMaxLength(20).IsRequired();
+            entity.HasIndex(x => x.Code).IsUnique();
+            entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.Direction).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.PriceBasis).HasMaxLength(16).IsRequired();
+        });
+
+        modelBuilder.Entity<TaxRate>(entity =>
+        {
+            entity.ToTable("TaxRates", table => table.HasCheckConstraint(
+                "CK_TaxRates_RatePercent", "[RatePercent] >= 0 AND [RatePercent] <= 100"));
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.RatePercent).HasPrecision(9, 4);
+            entity.Property(x => x.EffectiveFrom).HasColumnType("date");
+            entity.Property(x => x.Note).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(254).IsRequired();
+            entity.HasIndex(x => new { x.TaxCategoryId, x.EffectiveFrom }).IsUnique();
+            entity.HasOne<TaxCategory>().WithMany().HasForeignKey(x => x.TaxCategoryId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FinanceOpeningBalance>(entity =>
+        {
+            entity.ToTable("FinanceOpeningBalances", table => table.HasCheckConstraint(
+                "CK_FinanceOpeningBalances_Amounts", "[Debit] >= 0 AND [Credit] >= 0"));
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Debit).HasPrecision(18, 2);
+            entity.Property(x => x.Credit).HasPrecision(18, 2);
+            entity.Property(x => x.UpdatedBy).HasMaxLength(254).IsRequired();
+            // One opening balance per account and branch; SQL Server treats NULL branch values as
+            // equal, so there is also only one company-level balance per account.
+            entity.HasIndex(x => new { x.AccountId, x.BranchId }).IsUnique();
+            entity.HasOne<FinanceAccount>().WithMany().HasForeignKey(x => x.AccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<JournalEntry>(entity =>
+        {
+            entity.ToTable("JournalEntries", table => table.HasCheckConstraint(
+                "CK_JournalEntries_Status", "[Status] IN ('PendingReview','Posted','Discarded')"));
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Number).HasMaxLength(32).IsRequired();
+            entity.HasIndex(x => x.Number).IsUnique();
+            entity.Property(x => x.EntryDate).HasColumnType("date");
+            entity.Property(x => x.SourceModule).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.SourceType).HasMaxLength(48).IsRequired();
+            entity.Property(x => x.SourceReference).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.SourceKey).HasMaxLength(160);
+            // The same source event can only ever produce one entry.
+            entity.HasIndex(x => x.SourceKey).IsUnique().HasFilter("[SourceKey] IS NOT NULL");
+            entity.Property(x => x.Description).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Note).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.PostedBy).HasMaxLength(254).IsRequired();
+            entity.Property(x => x.RowVersion).IsRowVersion();
+            entity.HasIndex(x => new { x.Status, x.EntryDate });
+            entity.HasIndex(x => new { x.BranchId, x.EntryDate });
+            entity.HasIndex(x => new { x.SourceModule, x.SourceId });
+            entity.HasIndex(x => x.ReversalOfEntryId).IsUnique().HasFilter("[ReversalOfEntryId] IS NOT NULL");
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<JournalEntry>().WithMany().HasForeignKey(x => x.ReversalOfEntryId)
+                .OnDelete(DeleteBehavior.NoAction);
+            entity.HasMany(x => x.Lines).WithOne().HasForeignKey(x => x.EntryId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<JournalLine>(entity =>
+        {
+            entity.ToTable("JournalLines", table => table.HasCheckConstraint(
+                "CK_JournalLines_Amounts",
+                "[Debit] >= 0 AND [Credit] >= 0 AND NOT ([Debit] > 0 AND [Credit] > 0)"));
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Debit).HasPrecision(18, 2);
+            entity.Property(x => x.Credit).HasPrecision(18, 2);
+            entity.Property(x => x.Memo).HasMaxLength(300).IsRequired();
+            entity.HasIndex(x => new { x.AccountId, x.EntryId });
+            entity.HasOne<FinanceAccount>().WithMany().HasForeignKey(x => x.AccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<FinanceBudget>(entity =>
+        {
+            entity.ToTable("FinanceBudgets", table =>
+            {
+                table.HasCheckConstraint("CK_FinanceBudgets_Month", "[Month] BETWEEN 1 AND 12");
+                table.HasCheckConstraint("CK_FinanceBudgets_Amount", "[Amount] >= 0");
+            });
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Amount).HasPrecision(18, 2);
+            entity.Property(x => x.Note).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(254).IsRequired();
+            // Only one current revision per month, account and branch; earlier revisions stay.
+            entity.HasIndex(x => new { x.Year, x.Month, x.AccountId, x.BranchId })
+                .IsUnique().HasFilter("[IsCurrent] = 1");
+            entity.HasIndex(x => new { x.Year, x.Month, x.AccountId, x.BranchId, x.Revision }).IsUnique();
+            entity.HasOne<FinanceAccount>().WithMany().HasForeignKey(x => x.AccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

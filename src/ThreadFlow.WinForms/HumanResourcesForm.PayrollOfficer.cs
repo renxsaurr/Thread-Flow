@@ -29,7 +29,7 @@ public sealed partial class HumanResourcesForm
         AddGridColumn(_payEmployeesGrid, nameof(PayrollEmployeeDto.BranchName), "Branch", fit, 120, 90);
         AddGridColumn(_payEmployeesGrid, nameof(PayrollEmployeeDto.Status), "Status", fit, 90, 80);
         AddGridColumn(_payEmployeesGrid, nameof(PayrollEmployeeDto.PayBasisLabel), "Rate basis", fit, 150, 120);
-        AddGridColumn(_payEmployeesGrid, nameof(PayrollEmployeeDto.PayRate), "Rate amount", fit, 110, 90, "N2", alignRight: true);
+        AddGridColumn(_payEmployeesGrid, nameof(PayrollEmployeeDto.PayRate), "Rate amount", fit, 120, 100, "C2", alignRight: true);
 
         _payEmployeesGrid.SelectionChanged += (_, _) => UpdatePayEmployeeActions();
         _payEmployeesGrid.CellDoubleClick += async (_, e) =>
@@ -196,7 +196,9 @@ private sealed class PayCompensationDialog : Form
             Location = new Point(pad + columnWidth + columnGap, fieldsTop + 22),
             Size = new Size(columnWidth, DialogChrome.ButtonHeight)
         };
-        var rateLabel = FieldLabel("Rate amount", new Point(pad + (columnWidth + columnGap) * 2, fieldsTop));
+        var rateLabel = FieldLabel(
+            $"Rate amount ({TenantCurrencyFormatter.Symbol})",
+            new Point(pad + (columnWidth + columnGap) * 2, fieldsTop));
         var rateFrame = new FieldFrame(_payRate)
         {
             Location = new Point(pad + (columnWidth + columnGap) * 2, fieldsTop + 22),
@@ -221,7 +223,7 @@ private sealed class PayCompensationDialog : Form
         PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.EffectiveFrom), "From", 95, 80, "d");
         PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.EffectiveTo), "To", 95, 80, "d");
         PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.PayBasisLabel), "Rate basis", 140, 110);
-        PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.PayRate), "Rate amount", 90, 70, "N2", alignRight: true);
+        PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.PayRate), "Rate amount", 110, 90, "C2", alignRight: true);
         PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.Note), "Note", 220, 150, wrap: true);
         PayrollUi.AddColumn(_history, nameof(CompensationHistoryDto.CreatedBy), "Recorded by", 130, 100);
 
