@@ -192,16 +192,29 @@ public sealed class FinanceReportService(TenantDbContext db, FinanceSetupService
         var query = db.JournalEntries.AsNoTracking().Where(entry => entry.Status == JournalEntryStatuses.Posted);
         if (!scope.All)
             query = query.Where(entry => entry.BranchId == scope.BranchId);
-        var unbalanced = await query
-            .Select(entry => new
-            {
-                entry.Number,
-                entry.SourceReference,
-                Debits = entry.Lines.Sum(line => line.Debit),
-                Credits = entry.Lines.Sum(line => line.Credit)
-            })
+        // One grouped pass over the lines. Summing per entry in correlated subqueries made SQL
+        // Server read the lines several times per entry and ask for a large memory grant, which
+        // timed out the overview once the books held a few thousand entries.
+        var totals = await (from line in db.JournalLines.AsNoTracking()
+                            join entry in query on line.EntryId equals entry.Id
+                            group line by line.EntryId into lines
+                            select new { EntryId = lines.Key, Debits = lines.Sum(line => line.Debit), Credits = lines.Sum(line => line.Credit) })
             .Where(item => item.Debits != item.Credits)
             .ToListAsync(cancellationToken);
+        if (totals.Count == 0)
+            return [];
+
+        var ids = totals.Select(item => item.EntryId).ToList();
+        var labels = await db.JournalEntries.AsNoTracking().Where(entry => ids.Contains(entry.Id))
+            .Select(entry => new { entry.Id, entry.Number, entry.SourceReference })
+            .ToDictionaryAsync(entry => entry.Id, cancellationToken);
+        var unbalanced = totals.Select(item => new
+        {
+            labels[item.EntryId].Number,
+            labels[item.EntryId].SourceReference,
+            item.Debits,
+            item.Credits
+        }).ToList();
         return unbalanced.Select(item => new FinanceIssueDto("Error", "Accounting", $"{item.Number} · {item.SourceReference}",
                 scope.Label, $"Posted entry does not balance: debits {item.Debits:N2}, credits {item.Credits:N2}.",
                 "Accounting: reverse the entry and record it again correctly."))

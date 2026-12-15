@@ -91,13 +91,19 @@ public sealed partial class CustomerServiceForm : Form
     private readonly DataGridView _loyaltyGrid = new();
     private readonly DataGridView _ledgerGrid = new();
 
-    private readonly Label _title = new();
-    private readonly Label _subtitle = new();
+    private readonly Label _title = new() { UseMnemonic = false };
+    private readonly Label _subtitle = new() { UseMnemonic = false };
     private readonly Label _customersHint = new();
     private readonly Label _interactionsHint = new();
     private readonly Label _loyaltyHint = new();
     private readonly Label _ledgerHeading = new();
     private readonly Label _loyaltyHeading = new();
+    private readonly Label _loyaltyName = new() { UseMnemonic = false };
+    private readonly Label _loyaltyContact = new() { UseMnemonic = false };
+    private readonly Label _statBalance = new();
+    private readonly Label _statEarned = new();
+    private readonly Label _statRedeemed = new();
+    private readonly Label _statLastActivity = new();
 
     private readonly BranchBadge _branchBadge = new();
     private readonly HeaderSearchBox _search = new("Search customers");
@@ -514,10 +520,9 @@ public sealed partial class CustomerServiceForm : Form
         AddGridColumn(_interactionsGrid, nameof(InteractionRow.RecordedBy), "Recorded by", 190, wrap: true);
         AddGridColumn(_interactionsGrid, nameof(InteractionRow.Resolution), "Resolution", 260, wrap: true);
 
-        AddGridColumn(_loyaltyGrid, nameof(CustomerRow.Name), "Customer", 240, wrap: true);
-        AddGridColumn(_loyaltyGrid, nameof(CustomerRow.Email), "Email", 240, wrap: true);
+        AddGridColumn(_loyaltyGrid, nameof(CustomerRow.Name), "Customer", 220, wrap: true);
         AddGridColumn(_loyaltyGrid, nameof(CustomerRow.Phone), "Phone", 130);
-        AddGridColumn(_loyaltyGrid, nameof(CustomerRow.Points), "Points", 90);
+        AddGridColumn(_loyaltyGrid, nameof(CustomerRow.Points), "Points", 80);
 
         AddGridColumn(_ledgerGrid, nameof(LedgerRow.When), "When", 140, format: "g");
         AddGridColumn(_ledgerGrid, nameof(LedgerRow.Type), "Type", 90);
@@ -585,46 +590,161 @@ public sealed partial class CustomerServiceForm : Form
         _loyaltyPage.BackColor = Palette.BackgroundSecondary.Color;
         _loyaltyPage.Visible = false;
 
-        var top = new Panel
-        {
-            Dock = DockStyle.Top,
-            Height = 190,
-            BackColor = Palette.BackgroundSecondary.Color
-        };
-        _loyaltyHeading.Dock = DockStyle.Top;
-        _loyaltyHeading.Height = 24;
-        _loyaltyHeading.Font = DetailSectionFont;
-        _loyaltyHeading.ForeColor = Palette.TextSecondary.Color;
-        _loyaltyHeading.BackColor = Color.Transparent;
-        _loyaltyHeading.TextAlign = ContentAlignment.MiddleLeft;
-        _loyaltyHeading.Text = "CUSTOMERS";
-
-        _loyaltyGrid.Dock = DockStyle.Fill;
-        top.Controls.Add(_loyaltyGrid);
-        top.Controls.Add(_loyaltyHeading);
-
-        var ledger = new Panel
+        // Master-detail: pick a customer on the left, their points summary and history fill the right.
+        var layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Palette.BackgroundSecondary.Color
+            ColumnCount = 3,
+            RowCount = 1,
+            BackColor = Palette.BackgroundSecondary.Color,
+            Padding = new Padding(0, 8, 0, 8)
         };
-        _ledgerHeading.Dock = DockStyle.Top;
-        _ledgerHeading.Height = 34;
-        _ledgerHeading.Font = DetailSectionFont;
-        _ledgerHeading.ForeColor = Palette.TextSecondary.Color;
-        _ledgerHeading.BackColor = Color.Transparent;
-        _ledgerHeading.TextAlign = ContentAlignment.MiddleLeft;
-        _ledgerHeading.Text = "POINTS LEDGER";
-        _ledgerGrid.Dock = DockStyle.Fill;
-        ledger.Controls.Add(_ledgerGrid);
-        ledger.Controls.Add(_ledgerHeading);
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 24));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        _loyaltyPage.Controls.Add(ledger);
-        _loyaltyPage.Controls.Add(top);
+        var list = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Palette.BackgroundSecondary.Color };
+        StyleSectionHeading(_loyaltyHeading, "CUSTOMERS");
+        _loyaltyGrid.Dock = DockStyle.Fill;
+        list.Controls.Add(_loyaltyGrid);
+        list.Controls.Add(_loyaltyHeading);
+
+        var divider = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Palette.BackgroundSecondary.Color };
+        divider.Paint += (_, e) =>
+        {
+            using var pen = new Pen(Palette.BorderSecondary.Color);
+            var x = divider.Width / 2;
+            e.Graphics.DrawLine(pen, x, 0, x, divider.Height);
+        };
+
+        var detail = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Palette.BackgroundSecondary.Color };
+
+        var summary = new Panel { Dock = DockStyle.Top, Height = 150, BackColor = Palette.BackgroundSecondary.Color };
+        _loyaltyName.Dock = DockStyle.Top;
+        _loyaltyName.Height = 34;
+        _loyaltyName.Font = DetailTitleFont;
+        _loyaltyName.ForeColor = Palette.TextPrimary.Color;
+        _loyaltyName.BackColor = Color.Transparent;
+        _loyaltyName.TextAlign = ContentAlignment.BottomLeft;
+        _loyaltyName.AutoEllipsis = true;
+        _loyaltyContact.Dock = DockStyle.Top;
+        _loyaltyContact.Height = 26;
+        _loyaltyContact.Font = DetailCaptionFont;
+        _loyaltyContact.ForeColor = Palette.TextSecondary.Color;
+        _loyaltyContact.BackColor = Color.Transparent;
+        _loyaltyContact.TextAlign = ContentAlignment.MiddleLeft;
+        _loyaltyContact.AutoEllipsis = true;
+
+        var stats = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 4,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Padding = new Padding(0, 10, 0, 6)
+        };
+        for (var i = 0; i < 4; i++)
+            stats.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+        stats.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        stats.Controls.Add(StatTile("POINTS BALANCE", _statBalance, highlight: true), 0, 0);
+        stats.Controls.Add(StatTile("TOTAL EARNED", _statEarned), 1, 0);
+        stats.Controls.Add(StatTile("TOTAL REDEEMED", _statRedeemed), 2, 0);
+        stats.Controls.Add(StatTile("LAST ACTIVITY", _statLastActivity), 3, 0);
+
+        summary.Controls.Add(stats);
+        summary.Controls.Add(_loyaltyContact);
+        summary.Controls.Add(_loyaltyName);
+
+        StyleSectionHeading(_ledgerHeading, "POINTS HISTORY");
+        _ledgerGrid.Dock = DockStyle.Fill;
+        detail.Controls.Add(_ledgerGrid);
+        detail.Controls.Add(_ledgerHeading);
+        detail.Controls.Add(summary);
+
+        layout.Controls.Add(list, 0, 0);
+        layout.Controls.Add(divider, 1, 0);
+        layout.Controls.Add(detail, 2, 0);
+
+        _loyaltyPage.Controls.Add(layout);
         _loyaltyPage.Controls.Add(MakeFooter(_loyaltyHint,
             _adjustPoints, _redeemReward, _manageRewards, _awardFromSales, _policy));
         _pageHost.Controls.Add(_loyaltyPage);
+        ShowLoyaltySummary(null);
     }
+
+    private static void StyleSectionHeading(Label heading, string text)
+    {
+        heading.Dock = DockStyle.Top;
+        heading.Height = 30;
+        heading.Font = DetailSectionFont;
+        heading.ForeColor = Palette.TextSecondary.Color;
+        heading.BackColor = Color.Transparent;
+        heading.TextAlign = ContentAlignment.MiddleLeft;
+        heading.UseMnemonic = false;
+        heading.Text = text;
+    }
+
+    private static Control StatTile(string caption, Label value, bool highlight = false)
+    {
+        var tile = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 12, 0), BackColor = Palette.BackgroundPrimary.Color };
+        tile.Paint += (_, e) =>
+        {
+            using var pen = new Pen(highlight ? Palette.Primary.Color : Palette.BorderSecondary.Color);
+            e.Graphics.DrawRectangle(pen, 0, 0, tile.Width - 1, tile.Height - 1);
+        };
+        var label = new Label
+        {
+            Dock = DockStyle.Top,
+            Height = 26,
+            Padding = new Padding(10, 6, 6, 0),
+            Font = DetailStatCaptionFont,
+            ForeColor = Palette.TextSecondary.Color,
+            BackColor = Color.Transparent,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Text = caption
+        };
+        value.Dock = DockStyle.Fill;
+        value.Padding = new Padding(10, 0, 6, 4);
+        value.Font = DetailStatFont;
+        value.ForeColor = highlight ? Palette.Primary.Color : Palette.TextPrimary.Color;
+        value.BackColor = Color.Transparent;
+        value.TextAlign = ContentAlignment.MiddleLeft;
+        value.AutoEllipsis = true;
+        tile.Controls.Add(value);
+        tile.Controls.Add(label);
+        return tile;
+    }
+
+    private void ShowLoyaltySummary(LoyaltyAccountSummary? summary)
+    {
+        if (summary is not { } s)
+        {
+            _loyaltyName.Text = "No customer selected";
+            _loyaltyContact.Text = "Choose a customer on the left to see their points and history.";
+            _statBalance.Text = "—";
+            _statEarned.Text = "—";
+            _statRedeemed.Text = "—";
+            _statLastActivity.Text = "—";
+            _ledgerHeading.Text = "POINTS HISTORY";
+            return;
+        }
+
+        _loyaltyName.Text = s.Name;
+        var contact = new[] { s.Email, s.Phone }.Where(value => !string.IsNullOrWhiteSpace(value)).ToList();
+        _loyaltyContact.Text = contact.Count == 0 ? "No email or phone on file." : string.Join("  ·  ", contact);
+        _statBalance.Text = $"{s.Balance:N0} pts";
+        _statEarned.Text = s.Earned is int earned ? $"{earned:N0}" : "…";
+        _statRedeemed.Text = s.Redeemed is int redeemed ? $"{redeemed:N0}" : "…";
+        _statLastActivity.Text = s.LastActivity is DateTime last ? $"{last:d MMM yyyy}" : s.Earned is null ? "…" : "None yet";
+        _ledgerHeading.Text = s.Entries is int entries
+            ? $"POINTS HISTORY · {entries:N0} ENTR{(entries == 1 ? "Y" : "IES")}"
+            : "POINTS HISTORY";
+    }
+
+    private sealed record LoyaltyAccountSummary(
+        string Name, string? Email, string? Phone, int Balance,
+        int? Earned = null, int? Redeemed = null, DateTime? LastActivity = null, int? Entries = null);
 
     private void AddPage(Panel page, DataGridView grid, Panel footer)
     {
@@ -864,14 +984,16 @@ public sealed partial class CustomerServiceForm : Form
         {
             _loyalty = null;
             _ledgerGrid.DataSource = null;
-            _ledgerHeading.Text = "POINTS LEDGER";
+            ShowLoyaltySummary(null);
             _loyaltyHint.Text = _customers.Count == 0
                 ? "No customers yet. Add a profile from the Customers page first."
-                : "Select a customer to see their points ledger.";
+                : "Select a customer to see their points history.";
             return;
         }
 
         _loyaltyHint.Text = $"Loading {customer.Name}'s loyalty…";
+        _ledgerGrid.DataSource = null;
+        ShowLoyaltySummary(new LoyaltyAccountSummary(customer.Name, customer.Email, customer.Phone, customer.PointsBalance));
         try
         {
             _loyalty = await _api.GetLoyaltyAsync(customer.Id);
@@ -881,7 +1003,7 @@ public sealed partial class CustomerServiceForm : Form
         {
             _loyalty = null;
             _ledgerGrid.DataSource = null;
-            _ledgerHeading.Text = "POINTS LEDGER";
+            ShowLoyaltySummary(new LoyaltyAccountSummary(customer.Name, customer.Email, customer.Phone, customer.PointsBalance));
             _loyaltyHint.Text = exception.Message;
         }
 
@@ -909,13 +1031,18 @@ public sealed partial class CustomerServiceForm : Form
         _ledgerGrid.DataSource = rows;
         SizeColumnsToContent(_ledgerGrid);
 
-        _ledgerHeading.Text =
-            $"POINTS LEDGER · {loyalty.CustomerName.ToUpperInvariant()} · {loyalty.Balance:N0} POINTS";
+        var selected = CurrentLoyaltyCustomer();
+        ShowLoyaltySummary(new LoyaltyAccountSummary(
+            loyalty.CustomerName, selected?.Email, selected?.Phone, loyalty.Balance,
+            loyalty.Transactions.Where(t => t.Type == "Earned").Sum(t => t.Points),
+            -loyalty.Transactions.Where(t => t.Type == "Redeemed").Sum(t => t.Points),
+            loyalty.Transactions.Count == 0 ? null : loyalty.Transactions.Max(t => t.OccurredAtUtc).ToLocalTime(),
+            rows.Count));
         var policy = loyalty.Policy;
         var policyText = policy.EarningEnabled
             ? $"Earning {policy.PointsPerCurrencyUnit:0.####} point(s) per currency unit on completed sales of {policy.MinimumSaleAmount:N2} or more."
             : "Earning is switched off until a policy is recorded in Settings.";
-        _loyaltyHint.Text = $"{loyalty.Balance:N0} points · {rows.Count} ledger entr{(rows.Count == 1 ? "y" : "ies")}. {policyText}";
+        _loyaltyHint.Text = policyText;
     }
 
     private static bool Matches(string query, params string?[] values) =>

@@ -6,6 +6,10 @@
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- The Save and Open dialogs load File Explorer add-ins (cloud sync, .NET Framework shell
+         extensions) into this process. Some of them are not compatible with CET shadow stacks,
+         which .NET 9+ turns on by default, and Windows then ends the app (0xC0000409, code 0x30). -->
+    <CETCompat>false</CETCompat>
   </PropertyGroup>
 
 </Project>

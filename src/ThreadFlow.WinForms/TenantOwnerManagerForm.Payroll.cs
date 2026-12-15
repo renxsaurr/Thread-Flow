@@ -20,6 +20,7 @@ public sealed partial class TenantOwnerManagerForm
     private readonly Label _attendanceReviewHint = PayrollUi.Muted(string.Empty);
     private readonly RoundedButton _attendanceReviewRefresh = MakeSecondaryButton("Refresh");
     private bool _attendanceReviewReady;
+    private List<AttendanceRowDto> _attendanceReviewRows = [];
     private Control[] _attendanceBranchFieldControls = [];
     private Control[] _attendanceReviewPageControls = [];
 
@@ -31,6 +32,7 @@ public sealed partial class TenantOwnerManagerForm
     private readonly RoundedButton _payrollRefresh = MakeSecondaryButton("Refresh");
     private readonly ComboBox _payrollReviewBranch = new SelectBox();
     private bool _payrollReviewReady;
+    private List<PayrollRunRowDto> _payrollReviewRows = [];
     private Control[] _payrollBranchFieldControls = [];
     private Control[] _payrollReviewPageControls = [];
 
@@ -38,12 +40,7 @@ public sealed partial class TenantOwnerManagerForm
     {
         PrepareOwnerPage(_attendanceReviewPage, contentWidth);
 
-        var filters = new Panel
-        {
-            Dock = DockStyle.Top,
-            Height = 78,
-            BackColor = Palette.BackgroundSecondary.Color
-        };
+        var filters = OwnerFilterRow();
         _attendanceReviewFrom.Value = DateTime.Today.AddDays(-6);
         _attendanceReviewTo.Value = DateTime.Today;
         _attendanceReviewStatus.Items.Add("All statuses");
@@ -54,17 +51,12 @@ public sealed partial class TenantOwnerManagerForm
 
         // The date fields take the width the full "Wed, 30 Dec 2026" text needs, so the year is
         // never cut off at larger display scaling. Every later field follows that width.
-        const int fieldGap = 16;
         var dateWidth = Math.Max(150, _attendanceReviewFrom.PreferredWidth);
-        var x = 0;
-        filters.Controls.AddRange(OwnerField("From", _attendanceReviewFrom, new Point(x, 0), dateWidth));
-        x += dateWidth + fieldGap;
-        filters.Controls.AddRange(OwnerField("To", _attendanceReviewTo, new Point(x, 0), dateWidth));
-        x += dateWidth + fieldGap;
-        _attendanceBranchFieldControls = OwnerField("Branch", _attendanceReviewBranch, new Point(x, 0), 190);
+        filters.Controls.Add(OwnerFieldGroup("From", _attendanceReviewFrom, dateWidth));
+        filters.Controls.Add(OwnerFieldGroup("To", _attendanceReviewTo, dateWidth));
+        _attendanceBranchFieldControls = [OwnerFieldGroup("Branch", _attendanceReviewBranch, 190)];
         filters.Controls.AddRange(_attendanceBranchFieldControls);
-        x += 190 + fieldGap;
-        filters.Controls.AddRange(OwnerField("Status", _attendanceReviewStatus, new Point(x, 0), 170));
+        filters.Controls.Add(OwnerFieldGroup("Status", _attendanceReviewStatus, 170));
 
         _attendanceReviewFrom.ValueChanged += async (_, _) => await RefreshOwnerAttendanceAsync();
         _attendanceReviewTo.ValueChanged += async (_, _) => await RefreshOwnerAttendanceAsync();
@@ -94,20 +86,15 @@ public sealed partial class TenantOwnerManagerForm
     {
         PrepareOwnerPage(_payrollReviewPage, contentWidth);
 
-        var filters = new Panel
-        {
-            Dock = DockStyle.Top,
-            Height = 78,
-            BackColor = Palette.BackgroundSecondary.Color
-        };
+        var filters = OwnerFilterRow();
         _payrollReviewStatus.Items.Add("All statuses");
         _payrollReviewStatus.Items.AddRange(["ForApproval", "Approved", "Finalized", "Returned", "Paid", "Closed", "Draft"]);
         _payrollReviewStatus.SelectedIndex = 0;
         _payrollReviewBranch.Items.Add(new OwnerBranchOption(null, "All branches"));
         _payrollReviewBranch.SelectedIndex = 0;
-        _payrollBranchFieldControls = OwnerField("Branch", _payrollReviewBranch, new Point(0, 0), 190);
+        _payrollBranchFieldControls = [OwnerFieldGroup("Branch", _payrollReviewBranch, 190)];
         filters.Controls.AddRange(_payrollBranchFieldControls);
-        filters.Controls.AddRange(OwnerField("Status", _payrollReviewStatus, new Point(206, 0), 200));
+        filters.Controls.Add(OwnerFieldGroup("Status", _payrollReviewStatus, 200));
         _payrollReviewBranch.SelectedIndexChanged += async (_, _) => await RefreshOwnerPayrollAsync();
         _payrollReviewStatus.SelectedIndexChanged += async (_, _) => await RefreshOwnerPayrollAsync();
 
@@ -161,6 +148,7 @@ public sealed partial class TenantOwnerManagerForm
                 // Tenant B has no branches, so the filter is not shown at all.
                 foreach (var control in _attendanceBranchFieldControls)
                     control.Visible = options.Branches.Count > 0;
+                _attendanceReviewGrid.Columns[nameof(AttendanceRowDto.BranchName)]!.Visible = options.Branches.Count > 0;
             }
 
             var rows = await _payrollApi.GetAttendanceAsync(
@@ -169,14 +157,12 @@ public sealed partial class TenantOwnerManagerForm
                 (_attendanceReviewBranch.SelectedItem as OwnerBranchOption)?.Id,
                 status: _attendanceReviewStatus.SelectedItem?.ToString());
 
-            _attendanceReviewGrid.DataSource = null;
-            _attendanceReviewGrid.DataSource = rows;
-            _attendanceReviewHint.Text =
-                $"{rows.Count} attendance record(s) · {rows.Count(row => row.Locked)} finalized · " +
-                $"{(_attendanceReviewBranch.SelectedItem as OwnerBranchOption)?.Name ?? "All branches"}";
+            _attendanceReviewRows = [.. rows];
+            BindAttendanceReviewRows();
         }
         catch (Exception exception)
         {
+            _attendanceReviewRows = [];
             _attendanceReviewHint.Text = exception.Message;
             _attendanceReviewGrid.DataSource = null;
         }
@@ -198,25 +184,58 @@ public sealed partial class TenantOwnerManagerForm
                 _payrollReviewBranch.SelectedIndex = 0;
                 foreach (var control in _payrollBranchFieldControls)
                     control.Visible = context.BranchEnabled;
+                _payrollReviewGrid.Columns[nameof(PayrollRunRowDto.BranchName)]!.Visible = context.BranchEnabled;
             }
 
             var runs = await _payrollApi.GetPayrollRunsAsync(
                 _payrollReviewStatus.SelectedItem?.ToString(),
                 branchId: (_payrollReviewBranch.SelectedItem as OwnerBranchOption)?.Id);
-            _payrollReviewGrid.DataSource = null;
-            _payrollReviewGrid.DataSource = runs;
-
-            _payrollReviewHint.Text = runs.Count == 0
-                ? "No payroll runs for this filter."
-                : $"{runs.Count} payroll run(s) · " +
-                  $"net {TenantCurrencyFormatter.Format(runs.Sum(run => run.NetTotal))}";
+            _payrollReviewRows = [.. runs];
+            BindPayrollReviewRows();
         }
         catch (Exception exception)
         {
+            _payrollReviewRows = [];
             _payrollReviewHint.Text = exception.Message;
             _payrollReviewGrid.DataSource = null;
         }
 
+        UpdatePayrollReviewActions();
+    }
+
+    // The header search filters what is already loaded: every word must appear in the row.
+    private void BindAttendanceReviewRows()
+    {
+        var query = _workspaceSearches.GetValueOrDefault(WorkspaceView.Attendance, string.Empty).Trim();
+        var rows = _attendanceReviewRows
+            .Where(row => MatchesSearch(query, row.WorkDateText, row.EmployeeName, row.EmployeeNumber,
+                row.JobTitle, row.BranchName, row.AttendanceType, row.Status, row.Notes))
+            .ToList();
+        _attendanceReviewGrid.DataSource = null;
+        _attendanceReviewGrid.DataSource = rows;
+        var shown = rows.Count == _attendanceReviewRows.Count
+            ? $"{rows.Count} attendance record(s)"
+            : $"{rows.Count} of {_attendanceReviewRows.Count} attendance record(s) match \"{query}\"";
+        _attendanceReviewHint.Text =
+            $"{shown} · {rows.Count(row => row.Locked)} finalized · " +
+            $"{(_attendanceReviewBranch.SelectedItem as OwnerBranchOption)?.Name ?? "All branches"}";
+    }
+
+    private void BindPayrollReviewRows()
+    {
+        var query = _workspaceSearches.GetValueOrDefault(WorkspaceView.Payroll, string.Empty).Trim();
+        var runs = _payrollReviewRows
+            .Where(run => MatchesSearch(query, run.Number, run.BranchName, run.Status, run.CreatedBy,
+                run.PeriodStart.ToString("d"), run.PeriodEnd.ToString("d"), run.PayDate.ToString("d"),
+                run.PeriodStart.ToString("MMMM yyyy"), run.PaymentReference))
+            .ToList();
+        _payrollReviewGrid.DataSource = null;
+        _payrollReviewGrid.DataSource = runs;
+        _payrollReviewHint.Text = _payrollReviewRows.Count == 0
+            ? "No payroll runs for this filter."
+            : runs.Count == 0
+                ? $"No payroll runs match \"{query}\"."
+                : $"{runs.Count} payroll run(s) · net {TenantCurrencyFormatter.Format(runs.Sum(run => run.NetTotal))}";
         UpdatePayrollReviewActions();
     }
 
@@ -312,6 +331,30 @@ public sealed partial class TenantOwnerManagerForm
             BackColor = BrandTints.iceBlue.Color
         });
         return footer;
+    }
+
+    private static FlowLayoutPanel OwnerFilterRow() => new()
+    {
+        Dock = DockStyle.Top,
+        Height = 78,
+        FlowDirection = FlowDirection.LeftToRight,
+        WrapContents = false,
+        BackColor = Palette.BackgroundSecondary.Color,
+        Margin = Padding.Empty,
+        Padding = Padding.Empty
+    };
+
+    /// <summary>Caption above its field, as one block, so a filter row lays fields out from the left.</summary>
+    private static Panel OwnerFieldGroup(string label, Control input, int width)
+    {
+        var group = new Panel
+        {
+            Size = new Size(width, 22 + ButtonHeight),
+            BackColor = Palette.BackgroundSecondary.Color,
+            Margin = new Padding(0, 0, 16, 0)
+        };
+        group.Controls.AddRange(OwnerField(label, input, Point.Empty, width));
+        return group;
     }
 
     private static Control[] OwnerField(string label, Control input, Point location, int width) =>

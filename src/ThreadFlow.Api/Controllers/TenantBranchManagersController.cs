@@ -7,8 +7,8 @@ using ThreadFlow.Api.Modules.ManagementApprovalsReporting;
 namespace ThreadFlow.Api.Controllers;
 
 /// <summary>
-/// Company-level branch manager setup. Only the tenant administrator and the company-wide
-/// Owner/Manager may read the preflight or change an assignment; Branch Managers cannot.
+/// Company-level branch manager setup. The Tenant Admin can change assignments; Tenant Admins
+/// and company-wide Owner/Managers can read assignment status. Branch Managers cannot.
 /// </summary>
 [ApiController]
 [Authorize(Roles = ThreadFlowRoles.TenantAdmin + "," + ThreadFlowRoles.TenantOwnerManager)]
@@ -22,6 +22,7 @@ public sealed class TenantBranchManagersController(
         Ok(await assignments.GetPreflightAsync(cancellationToken));
 
     [HttpPut("{branchId:guid}")]
+    [Authorize(Roles = ThreadFlowRoles.TenantAdmin)]
     public async Task<ActionResult<BranchManagerPreflight>> Assign(
         Guid branchId,
         [FromBody] AssignBranchManagerRequest request,

@@ -150,8 +150,9 @@ public sealed partial class FinanceForm : Form
     private readonly Panel _budgetsPage = new();
     private readonly Panel _reportsPage = new();
 
-    private readonly Label _title = new();
-    private readonly Label _subtitle = new();
+    // UseMnemonic off: "Taxes & statements" must show the ampersand, not underline the next letter.
+    private readonly Label _title = new() { UseMnemonic = false };
+    private readonly Label _subtitle = new() { UseMnemonic = false };
 
     private readonly SidebarNavButton _navOverview = new("Overview", NavIcon.Overview);
     private readonly SidebarNavButton _navAccounting = new("Accounting", NavIcon.Ledger);
@@ -535,13 +536,15 @@ public sealed partial class FinanceForm : Form
         _from.Value = new DateTime(month.Year, month.Month, 1);
         _to.Value = new DateTime(month.Year, month.Month, 1).AddMonths(1).AddDays(-1);
 
+        // Widths fit the longest value at 96 DPI ("Wed, 30 Sep 2026", "Expenses & adjustments")
+        // plus the field padding and icon, so nothing is cut off with an ellipsis.
         MakeFilterGroup(_periodGroup, "Period", _period, 180);
-        MakeFilterGroup(_fromGroup, "From", _from, 150);
-        MakeFilterGroup(_toGroup, "To", _to, 150);
+        MakeFilterGroup(_fromGroup, "From", _from, 186);
+        MakeFilterGroup(_toGroup, "To", _to, 186);
         MakeFilterGroup(_monthGroup, "Budget month", _month, 190);
         MakeFilterGroup(_branchGroup, "Branch", _branch, 230);
-        MakeFilterGroup(_statusGroup, "Status", _entryStatus, 170);
-        MakeFilterGroup(_sourceGroup, "Source", _entrySource, 200);
+        MakeFilterGroup(_statusGroup, "Status", _entryStatus, 160);
+        MakeFilterGroup(_sourceGroup, "Source", _entrySource, 210);
         MakeFilterGroup(_reportGroup, "Report", _report, 220);
 
         flow.Controls.AddRange([_reportGroup, _periodGroup, _fromGroup, _toGroup, _monthGroup, _branchGroup, _statusGroup, _sourceGroup]);
@@ -609,7 +612,7 @@ public sealed partial class FinanceForm : Form
             Size = new Size(width, 38)
         };
         group.Size = new Size(width, 62);
-        group.Margin = new Padding(0, 0, 16, 6);
+        group.Margin = new Padding(0, 0, 12, 6);
         group.BackColor = Color.Transparent;
         group.Controls.AddRange([label, frame]);
     }
@@ -671,6 +674,8 @@ public sealed partial class FinanceForm : Form
         _notConnected.Click += (_, _) => ShowNotConnected();
         var card = MakeDetailCard(_issuesGrid, _issuesEmpty);
         _overviewHint.Text = "Loading finance…";
+        // Footer buttons get explicit sizes, as in the Inventory workspace, so labels never clip.
+        _notConnected.Size = new Size(200, ButtonHeight);
         AddPage(_overviewPage, card, MakeFooter(_overviewHint, _notConnected));
         _overviewPage.Controls.Add(heading);
         _overviewPage.Controls.Add(_overviewSummary);
@@ -706,6 +711,11 @@ public sealed partial class FinanceForm : Form
         _entryDetails.Click += async (_, _) => await ShowEntryAsync();
 
         var card = MakeDetailCard(_entriesGrid, _entriesEmpty);
+        _bringIn.Size = new Size(190, ButtonHeight);
+        _postAll.Size = new Size(140, ButtonHeight);
+        _postSelected.Size = new Size(124, ButtonHeight);
+        _recordExpense.Size = new Size(134, ButtonHeight);
+        _entryDetails.Size = new Size(90, ButtonHeight);
         AddPage(_accountingPage, card, MakeFooter(_accountingHint, _bringIn, _postAll, _postSelected, _recordExpense, _entryDetails));
     }
 
@@ -744,6 +754,8 @@ public sealed partial class FinanceForm : Form
         _budgetHistory.Click += async (_, _) => await ShowBudgetHistoryAsync();
 
         var card = MakeDetailCard(_budgetGrid, _budgetEmpty);
+        _setBudget.Size = new Size(120, ButtonHeight);
+        _budgetHistory.Size = new Size(96, ButtonHeight);
         AddPage(_budgetsPage, card, MakeFooter(_budgetHint, _setBudget, _budgetHistory));
     }
 
@@ -777,6 +789,9 @@ public sealed partial class FinanceForm : Form
             "Problems found while preparing this report. Nothing is filed; fix the items, then refresh.", _reportChecks, BranchEnabled);
 
         var card = MakeDetailCard(_reportGrid, _reportEmpty);
+        _printReport.Size = new Size(150, ButtonHeight);
+        _exportReport.Size = new Size(112, ButtonHeight);
+        _reportIssues.Size = new Size(96, ButtonHeight);
         AddPage(_reportsPage, card, MakeFooter(_reportHint, _printReport, _exportReport, _reportIssues));
     }
 

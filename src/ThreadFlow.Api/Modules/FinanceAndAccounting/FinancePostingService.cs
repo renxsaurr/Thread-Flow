@@ -481,7 +481,7 @@ public sealed class FinancePostingService(TenantDbContext db)
         var runIds = runs.Select(item => item.Id).ToList();
         var employees = await db.PayrollRunEmployees.AsNoTracking()
             .Where(item => runIds.Contains(item.RunId) && item.Status != PayrollEmployeeStatuses.Error)
-            .Select(item => new { item.RunId, item.BranchId, item.GrossPay, item.Deductions, item.EmployerContributions, item.NetPay })
+            .Select(item => new { item.RunId, item.BranchId, item.GrossPay, item.Deductions, item.AbsenceAdjustment, item.EmployerContributions, item.NetPay })
             .ToListAsync(cancellationToken);
 
         Guid? expense = null, employerExpense = null, netPayable = null, withholdings = null, employerPayable = null, paidFrom = null;
@@ -541,6 +541,9 @@ public sealed class FinancePostingService(TenantDbContext db)
 
                 var gross = Round(group.Sum(item => item.GrossPay));
                 var deductions = Round(group.Sum(item => item.Deductions));
+                // Unpaid absence is pay the employee never earned, not money held for anyone, so it
+                // reduces salary expense instead of sitting in withholdings payable.
+                var absence = Math.Min(Round(group.Sum(item => item.AbsenceAdjustment)), deductions);
                 var employer = Round(group.Sum(item => item.EmployerContributions));
                 var net = Round(group.Sum(item => item.NetPay));
 
@@ -572,10 +575,11 @@ public sealed class FinancePostingService(TenantDbContext db)
                     var entry = NewEntry(run, accrualKey, date, group.Key, JournalSourceModules.Payroll, "PayrollAccrual",
                         payrollRun.Id, reference,
                         $"Payroll {payrollRun.Number} for {payrollRun.PeriodStart:MMM d} – {payrollRun.PeriodEnd:MMM d, yyyy}");
-                    AddLine(entry, expenseAccount, gross, 0, "Gross pay");
+                    AddLine(entry, expenseAccount, gross - absence, 0,
+                        absence > 0 ? $"Gross pay less unpaid absence ({absence:N2})" : "Gross pay");
                     AddLine(entry, employerExpenseAccount, employer, 0, "Employer contributions");
                     AddLine(entry, netPayableAccount, 0, net, "Net pay owed to employees");
-                    AddLine(entry, withholdingsAccount, 0, deductions, "Deductions withheld");
+                    AddLine(entry, withholdingsAccount, 0, deductions - absence, "Deductions withheld");
                     AddLine(entry, employerPayableAccount, 0, employer, "Employer contributions owed");
                 }
 
@@ -617,7 +621,7 @@ public sealed class FinancePostingService(TenantDbContext db)
         CancellationToken cancellationToken)
     {
         var scope = await FinanceScopes.ResolveAsync(db, actor, branchId, cancellationToken);
-        var query = db.JournalEntries.AsNoTracking().Include(entry => entry.Lines).AsQueryable();
+        var query = db.JournalEntries.AsNoTracking().AsQueryable();
         if (!scope.All)
             query = query.Where(entry => entry.BranchId == scope.BranchId);
         if (from is DateTime start)
@@ -629,8 +633,16 @@ public sealed class FinancePostingService(TenantDbContext db)
         if (!string.IsNullOrWhiteSpace(module))
             query = query.Where(entry => entry.SourceModule == module);
 
-        var entries = await query.OrderByDescending(entry => entry.EntryDate).ThenByDescending(entry => entry.CreatedAtUtc)
-            .Take(2000).ToListAsync(cancellationToken);
+        // Pick the newest entries by their narrow key columns, then load those entries and their
+        // lines separately. Sorting whole entry rows (or entries joined to lines) needs a large
+        // memory grant, and on a busy SQL Server that wait made the list time out.
+        var ids = await query.OrderByDescending(entry => entry.EntryDate).ThenByDescending(entry => entry.CreatedAtUtc)
+            .Take(2000).Select(entry => entry.Id).ToListAsync(cancellationToken);
+        var entries = ids.Count == 0
+            ? []
+            : (await db.JournalEntries.AsNoTracking().Include(entry => entry.Lines)
+                    .Where(entry => ids.Contains(entry.Id)).AsSplitQuery().ToListAsync(cancellationToken))
+                .OrderByDescending(entry => entry.EntryDate).ThenByDescending(entry => entry.CreatedAtUtc).ToList();
         return await ToRowsAsync(entries, actor, cancellationToken);
     }
 

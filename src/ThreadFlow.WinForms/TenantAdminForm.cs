@@ -388,7 +388,7 @@ public sealed class TenantAdminForm : Form
         _refreshUsers.Location = new Point(FormWidth - SideMargin - 110, 40);
         _refreshUsers.Size = new Size(110, 36);
         _refreshUsers.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        _refreshUsers.Click += async (_, _) => await LoadUsersAsync();
+        _refreshUsers.Click += async (_, _) => await RefreshUsersPageAsync();
 
         StyleGrid(_usersGrid);
         ConfigureUsersGrid();
@@ -1101,17 +1101,46 @@ public sealed class TenantAdminForm : Form
 
     // ---- Data loading and actions (unchanged) ----
 
+    /// <summary>
+    /// Refresh also reloads the branch list, so a branch the Tenant Owner/Manager just created
+    /// can be chosen here (for example, to invite or assign its Branch Manager).
+    /// </summary>
+    private async Task RefreshUsersPageAsync()
+    {
+        try
+        {
+            await LoadBranchOptionsAsync();
+            UpdateBranchPickerState();
+        }
+        catch (Exception exception)
+        {
+            MessageBox.Show(exception.Message, "Could not load branches",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        await LoadUsersAsync();
+    }
+
+    // Keeps the branch that was selected, if it is still active.
+    private async Task LoadBranchOptionsAsync()
+    {
+        if (!_branchAssignmentsEnabled)
+            return;
+
+        var selected = (_employeeBranch.SelectedItem as TenantUserBranchDto)?.Id;
+        var branches = await _api.GetBranchesAsync();
+        _employeeBranch.Items.Clear();
+        _employeeBranch.Items.AddRange(branches.Cast<object>().ToArray());
+        var index = branches.FindIndex(branch => branch.Id == selected);
+        if (_employeeBranch.Items.Count > 0)
+            _employeeBranch.SelectedIndex = Math.Max(0, index);
+    }
+
     private async Task LoadRolesAndUsersAsync()
     {
         try
         {
-            if (_branchAssignmentsEnabled)
-            {
-                _employeeBranch.Items.Clear();
-                _employeeBranch.Items.AddRange((await _api.GetBranchesAsync()).Cast<object>().ToArray());
-                if (_employeeBranch.Items.Count > 0)
-                    _employeeBranch.SelectedIndex = 0;
-            }
+            await LoadBranchOptionsAsync();
 
             _employeeRole.Items.Clear();
             foreach (var role in await _api.GetRolesAsync())

@@ -133,7 +133,7 @@ public sealed partial class TenantOwnerManagerForm
     private readonly DataGridView _inventoryItemsGrid = new();
     private readonly DataGridView _inventoryMovementsGrid = new();
     private readonly Label _inventoryItemsHeading = new();
-    private readonly Label _inventoryMovementsHeading = new();
+    private readonly InsightsViewSwitch _inventoryViewSwitch = new();
     private readonly Label _inventoryReportStatus = new();
     private readonly Panel _inventoryReportsScroll = new();
     private readonly Panel _inventoryReportsFooterDivider = new();
@@ -170,6 +170,23 @@ public sealed partial class TenantOwnerManagerForm
         const int columnGap = 12;
         var hasBranchFilter = _canManageBranches;
         var controls = new List<Control> { _inventoryReportsScroll };
+        // One table lays the page out top to bottom: filters, totals, then the chosen list,
+        // which takes all the room that is left. Nothing overlaps and the page never scrolls.
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 5,
+            BackColor = Palette.BackgroundSecondary.Color,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, filterHeight));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 14));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, kpiHeight));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
         _inventoryFrom.Value = DateTime.Today.AddDays(-29);
         _inventoryTo.Value = DateTime.Today;
@@ -178,12 +195,11 @@ public sealed partial class TenantOwnerManagerForm
 
         var filters = new TableLayoutPanel
         {
-            Location = new Point(ContentLeft, HeaderHeight),
-            Size = new Size(contentWidth, filterHeight),
+            Dock = DockStyle.Fill,
             RowCount = 2,
             BackColor = Palette.BackgroundSecondary.Color,
-            Padding = Padding.Empty,
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
         };
         ConfigureEqualColumnsWithGaps(filters, hasBranchFilter ? 4 : 3, columnGap);
         filters.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
@@ -204,17 +220,16 @@ public sealed partial class TenantOwnerManagerForm
         _loadInventoryReport.Margin = Padding.Empty;
         _loadInventoryReport.Click += async (_, _) => await RefreshInventoryReportAsync();
         filters.Controls.Add(_loadInventoryReport, hasBranchFilter ? 6 : 4, 1);
-        controls.Add(filters);
+        layout.Controls.Add(filters, 0, 0);
 
         var kpis = new TableLayoutPanel
         {
-            Location = new Point(ContentLeft, HeaderHeight + filterHeight + 14),
-            Size = new Size(contentWidth, kpiHeight),
+            Dock = DockStyle.Fill,
             ColumnCount = 4,
             RowCount = 1,
             BackColor = Palette.BackgroundSecondary.Color,
-            Padding = Padding.Empty,
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
         };
         kpis.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var tiles = new[]
@@ -229,7 +244,7 @@ public sealed partial class TenantOwnerManagerForm
             tiles[index].Margin = new Padding(index == 0 ? 0 : 6, 0, index == tiles.Length - 1 ? 0 : 6, 0);
             kpis.Controls.Add(tiles[index], index, 0);
         }
-        controls.Add(kpis);
+        layout.Controls.Add(kpis, 0, 2);
 
         StyleGrid(_inventoryItemsGrid);
         if (hasBranchFilter)
@@ -262,51 +277,63 @@ public sealed partial class TenantOwnerManagerForm
         _inventoryMovementsGrid.Dock = DockStyle.Fill;
         _inventoryMovementsGrid.DataBindingComplete += (_, _) => ClearGridSelection(_inventoryMovementsGrid);
 
-        foreach (var (heading, text, y) in new[]
-                 {
-                     (_inventoryItemsHeading, "INVENTORY LEVELS", filterHeight + kpiHeight + 32),
-                     (_inventoryMovementsHeading, "STOCK MOVEMENTS", filterHeight + kpiHeight + 360)
-                 })
+        // Section row: the list's name on the left, a switch between the two lists on the right.
+        _inventoryItemsHeading.Text = "INVENTORY LEVELS";
+        _inventoryItemsHeading.Font = SectionFont;
+        _inventoryItemsHeading.ForeColor = Palette.TextPrimary.Color;
+        _inventoryItemsHeading.BackColor = Palette.BackgroundSecondary.Color;
+        _inventoryItemsHeading.AutoSize = false;
+        _inventoryItemsHeading.Dock = DockStyle.Fill;
+        _inventoryItemsHeading.TextAlign = ContentAlignment.MiddleLeft;
+        _inventoryItemsHeading.Margin = new Padding(2, 0, 0, 0);
+
+        _inventoryViewSwitch.SetItems("Inventory levels", "Stock movements");
+        _inventoryViewSwitch.SelectedIndex = 0;
+        _inventoryViewSwitch.AccessibleName = "Choose inventory levels or stock movements";
+        _inventoryViewSwitch.Size = new Size(320, 38);
+        _inventoryViewSwitch.Anchor = AnchorStyles.Right;
+        _inventoryViewSwitch.Margin = Padding.Empty;
+        _inventoryViewSwitch.SelectedIndexChanged += (_, _) =>
         {
-            heading.Text = text;
-            heading.Font = SectionFont;
-            heading.ForeColor = Palette.TextPrimary.Color;
-            heading.BackColor = Color.Transparent;
-            heading.AutoSize = false;
-            heading.TextAlign = ContentAlignment.MiddleLeft;
-            heading.Location = new Point(2, y);
-            heading.Size = new Size(contentWidth - 4, 26);
-            heading.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        }
+            var showItems = _inventoryViewSwitch.SelectedIndex == 0;
+            _inventoryItemsGrid.Visible = showItems;
+            _inventoryMovementsGrid.Visible = !showItems;
+            _inventoryItemsHeading.Text = showItems ? "INVENTORY LEVELS" : "STOCK MOVEMENTS";
+        };
+
+        var section = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Palette.BackgroundSecondary.Color,
+            Margin = Padding.Empty,
+            Padding = new Padding(0, 10, 0, 8)
+        };
+        section.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        section.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        section.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        section.Controls.Add(_inventoryItemsHeading, 0, 0);
+        section.Controls.Add(_inventoryViewSwitch, 1, 0);
+        layout.Controls.Add(section, 0, 3);
+
+        var listHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Palette.BackgroundSecondary.Color,
+            Margin = Padding.Empty
+        };
+        _inventoryMovementsGrid.Visible = false;
+        listHost.Controls.Add(_inventoryItemsGrid);
+        listHost.Controls.Add(_inventoryMovementsGrid);
+        layout.Controls.Add(listHost, 0, 4);
 
         _inventoryReportsScroll.Location = new Point(ContentLeft, HeaderHeight);
         _inventoryReportsScroll.Size = new Size(contentWidth, FormHeight - HeaderHeight - FooterHeight);
         _inventoryReportsScroll.BackColor = Palette.BackgroundSecondary.Color;
-        _inventoryReportsScroll.AutoScroll = true;
-        _inventoryReportsScroll.AutoScrollMargin = new Size(0, 16);
-        _inventoryReportsScroll.AutoScrollMinSize = new Size(contentWidth - 18, 800);
+        _inventoryReportsScroll.AutoScroll = false;
         _inventoryReportsScroll.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-
-        var itemCard = new Panel
-        {
-            Location = new Point(0, filterHeight + kpiHeight + 70),
-            Size = new Size(contentWidth - 18, 240),
-            BackColor = Palette.BackgroundSecondary.Color,
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
-        };
-        itemCard.Controls.Add(_inventoryItemsGrid);
-        var movementCard = new Panel
-        {
-            Location = new Point(0, filterHeight + kpiHeight + 398),
-            Size = new Size(contentWidth - 18, 250),
-            BackColor = Palette.BackgroundSecondary.Color,
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
-        };
-        movementCard.Controls.Add(_inventoryMovementsGrid);
-        _inventoryReportsScroll.Controls.Add(itemCard);
-        _inventoryReportsScroll.Controls.Add(movementCard);
-        _inventoryReportsScroll.Controls.Add(_inventoryItemsHeading);
-        _inventoryReportsScroll.Controls.Add(_inventoryMovementsHeading);
+        _inventoryReportsScroll.Controls.Add(layout);
         _inventoryReportsFooterDivider.BackColor = BrandTints.iceBlue.Color;
         _inventoryReportsFooterDivider.Location = new Point(ContentLeft, FormHeight - FooterHeight);
         _inventoryReportsFooterDivider.Size = new Size(contentWidth, 1);

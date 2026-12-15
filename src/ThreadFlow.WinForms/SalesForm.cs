@@ -2315,6 +2315,17 @@ public sealed class SalesForm : Form
         _productPicker.ItemPainter = PaintProductRow;
         _productPicker.RowHeight = 30;
         _productPicker.PlaceholderText = "Search or choose a product";
+
+        // A full catalog opened as one list taller than the screen. The list stays a drop-down
+        // under the box, ten rows tall, and scrolls through the rest.
+        const int productListRows = 10;
+        _productPicker.IntegralHeight = false;
+        _productPicker.MaxDropDownItems = productListRows;
+        void SizeProductList() =>
+            _productPicker.DropDownHeight =
+                (int)Math.Round(productListRows * _productPicker.RowHeight * _productPicker.DeviceDpi / 96f) + 2;
+        _productPicker.HandleCreated += (_, _) => SizeProductList();
+        _productPicker.DpiChangedAfterParent += (_, _) => SizeProductList();
         _productPicker.Format += (_, e) =>
         {
             if (e.ListItem is SalesProductDto product)

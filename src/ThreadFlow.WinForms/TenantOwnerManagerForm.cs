@@ -84,6 +84,7 @@ public sealed partial class TenantOwnerManagerForm : Form
     private readonly bool _canViewReports;
     private readonly bool _canViewInventoryReports;
     private readonly bool _canManageBranches;
+    private readonly bool _canViewWorkforce;
     private readonly string _accountRoleLabel;
     private readonly string _signedInSummary;
 
@@ -115,8 +116,6 @@ public sealed partial class TenantOwnerManagerForm : Form
     private readonly RoundedButton _newBranch = MakeSecondaryButton("New branch");
     private readonly RoundedButton _toggleBranchStatus = MakeSecondaryButton("Deactivate");
     private readonly RoundedButton _refreshBranches = MakeSecondaryButton("Refresh");
-    private readonly ComboBox _branchManager = new SelectBox();
-    private readonly RoundedButton _assignManager = MakeSecondaryButton("Assign manager");
     private readonly Label _branchesStatus = new();
     private List<BranchManagerRowDto> _branchManagerRows = [];
     private readonly Panel _branchesGridCard = new();
@@ -203,11 +202,6 @@ public sealed partial class TenantOwnerManagerForm : Form
 
     private sealed record BranchGridRow(Guid Id, string Code, string Name, string Status, string Manager);
 
-    private sealed record BranchManagerOption(Guid UserId, string Email)
-    {
-        public override string ToString() => Email;
-    }
-
     public TenantOwnerManagerForm()
     {
         var user = ApiSession.Current?.User
@@ -232,6 +226,11 @@ public sealed partial class TenantOwnerManagerForm : Form
         // branch setup (create, rename, activate/deactivate) belongs to the Owner/Manager.
         _canManageBranches = _isOwnerManager &&
             string.Equals(user.CompanySize, "Medium", StringComparison.OrdinalIgnoreCase);
+        // Attendance and payroll belong to workforce management, which the Micro plan
+        // (Tenant A) does not include; the API refuses those requests on Micro as well.
+        _canViewWorkforce = _isOwnerManager &&
+            (string.Equals(user.CompanySize, "Small", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(user.CompanySize, "Medium", StringComparison.OrdinalIgnoreCase));
 
         // The header pill and the account card show the role this workspace is opened for.
         _accountRoleLabel = _isOwnerManager ? "TENANT OWNER"
@@ -646,8 +645,11 @@ public sealed partial class TenantOwnerManagerForm : Form
                 navItems.Add(_navInventoryReports);
             navItems.Add(_navInsights);
             navItems.Add(_navRetention);
-            navItems.Add(_navAttendance);
-            navItems.Add(_navPayroll);
+            if (_canViewWorkforce)
+            {
+                navItems.Add(_navAttendance);
+                navItems.Add(_navPayroll);
+            }
         }
 
         if (_canManageBranches)
@@ -806,8 +808,7 @@ public sealed partial class TenantOwnerManagerForm : Form
         _branchesGrid.Dock = DockStyle.Fill;
 
         _branchesGridCard.Location = new Point(ContentLeft, HeaderHeight);
-        // One extra row holds the branch manager assignment.
-        const int branchesFooterHeight = InviteFooterHeight + 44;
+        const int branchesFooterHeight = InviteFooterHeight;
         _branchesGridCard.Size = new Size(contentWidth, FormHeight - HeaderHeight - branchesFooterHeight);
         _branchesGridCard.BackColor = Palette.BackgroundSecondary.Color;
         _branchesGridCard.Padding = Padding.Empty;
@@ -852,19 +853,6 @@ public sealed partial class TenantOwnerManagerForm : Form
             Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
         };
 
-        var managerLabel = MakeFieldLabel("Branch manager", new Point(ContentLeft, FormHeight - 176));
-        managerLabel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-        var managerField = new FieldFrame(_branchManager)
-        {
-            Location = new Point(ContentLeft, FormHeight - 154),
-            Size = new Size(320, ButtonHeight),
-            Anchor = AnchorStyles.Bottom | AnchorStyles.Left
-        };
-        _assignManager.Location = new Point(ContentLeft + 330, FormHeight - 154);
-        _assignManager.Size = new Size(140, ButtonHeight);
-        _assignManager.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-        _assignManager.Click += async (_, _) => await AssignBranchManagerAsync();
-
         _toggleBranchStatus.Location = new Point(toggleLeft, FormHeight - 102);
         _toggleBranchStatus.Size = new Size(toggleWidth, ButtonHeight);
         _toggleBranchStatus.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
@@ -886,7 +874,6 @@ public sealed partial class TenantOwnerManagerForm : Form
         _branchesPageControls =
         [
             _refreshBranches, _branchesGridCard, _branchesFooterDivider,
-            managerLabel, managerField, _assignManager,
             codeLabel, codeField, nameLabel, nameField,
             _toggleBranchStatus, _newBranch, _saveBranch, _branchesStatus
         ];
@@ -979,7 +966,7 @@ public sealed partial class TenantOwnerManagerForm : Form
         WorkspaceView.Branches => _canManageBranches,
         WorkspaceView.Overview or WorkspaceView.Approvals or WorkspaceView.Promotions or
             WorkspaceView.Performance or WorkspaceView.Insights or WorkspaceView.Retention or
-            WorkspaceView.InventoryReports =>
+            WorkspaceView.InventoryReports or WorkspaceView.Attendance or WorkspaceView.Payroll =>
             _isOwnerManager,
         _ => false
     };
@@ -999,6 +986,8 @@ public sealed partial class TenantOwnerManagerForm : Form
             WorkspaceView.Insights => "Search insights and charts",
             WorkspaceView.Retention => "Search retention actions",
             WorkspaceView.InventoryReports => "Search inventory reports",
+            WorkspaceView.Attendance => "Search attendance",
+            WorkspaceView.Payroll => "Search payroll runs",
             _ => "Search branches"
         };
         _search.SetSearchText(_workspaceSearches.GetValueOrDefault(view, string.Empty));
@@ -1030,6 +1019,12 @@ public sealed partial class TenantOwnerManagerForm : Form
                     break;
                 case WorkspaceView.InventoryReports:
                     BindInventoryReportRows();
+                    break;
+                case WorkspaceView.Attendance:
+                    BindAttendanceReviewRows();
+                    break;
+                case WorkspaceView.Payroll:
+                    BindPayrollReviewRows();
                     break;
             }
         }
@@ -1561,21 +1556,6 @@ public sealed partial class TenantOwnerManagerForm : Form
             _branches = await _branchesApi.GetAllAsync();
             var preflight = await _managerSetupApi.GetPreflightAsync();
             _branchManagerRows = preflight.Branches.ToList();
-            var selectedManager = (_branchManager.SelectedItem as BranchManagerOption)?.UserId;
-            _branchManager.Items.Clear();
-            foreach (var candidate in preflight.Candidates)
-                _branchManager.Items.Add(new BranchManagerOption(candidate.UserId, candidate.Email));
-            if (selectedManager is Guid keepManager)
-            {
-                for (var i = 0; i < _branchManager.Items.Count; i++)
-                {
-                    if (_branchManager.Items[i] is BranchManagerOption option && option.UserId == keepManager)
-                    {
-                        _branchManager.SelectedIndex = i;
-                        break;
-                    }
-                }
-            }
 
             BindBranches();
             LoadBranchSelection();
@@ -1620,7 +1600,7 @@ public sealed partial class TenantOwnerManagerForm : Form
                 : $"Showing {visibleRows.Count} matching branch(es)."
             : unassigned == 0
                 ? $"{_branches.Count} branch(es), each with an assigned manager."
-                : $"{_branches.Count} branch(es). {unassigned} active branch(es) still need a Branch Manager.";
+                : $"{_branches.Count} branch(es). {unassigned} need a Branch Manager: the Tenant Admin assigns one in Users and Roles.";
     }
 
     private async Task SaveBranchAsync()
@@ -1636,19 +1616,7 @@ public sealed partial class TenantOwnerManagerForm : Form
         _saveBranch.Enabled = false;
         try
         {
-            // A new active branch opens with its manager in the same call. Editing a branch's
-            // name or code does not change its manager; that has its own audited action.
-            var managerId = _selectedBranchId is null
-                ? (_branchManager.SelectedItem as BranchManagerOption)?.UserId
-                : null;
-            if (_selectedBranchId is null && managerId is null)
-            {
-                _branchesStatus.Text = "Choose the Branch Manager for the new branch.";
-                _saveBranch.Enabled = true;
-                return;
-            }
-
-            var request = new SaveTenantBranchDto(code, name, managerId);
+            var request = new SaveTenantBranchDto(code, name);
             if (_selectedBranchId is Guid id)
                 await _branchesApi.UpdateAsync(id, request);
             else
@@ -1713,22 +1681,6 @@ public sealed partial class TenantOwnerManagerForm : Form
         _branchName.Text = branch.Name;
         _toggleBranchStatus.Enabled = true;
         _toggleBranchStatus.Text = branch.IsActive ? "Deactivate" : "Activate";
-
-        // Point the manager picker at whoever runs this branch today.
-        var currentManager = _branchManagerRows
-            .FirstOrDefault(row => row.BranchId == branch.Id)?.ManagerUserId;
-        _branchManager.SelectedIndex = -1;
-        if (currentManager is Guid managerId)
-        {
-            for (var i = 0; i < _branchManager.Items.Count; i++)
-            {
-                if (_branchManager.Items[i] is BranchManagerOption option && option.UserId == managerId)
-                {
-                    _branchManager.SelectedIndex = i;
-                    break;
-                }
-            }
-        }
     }
 
     private TenantBranchDto? GetSelectedBranch() =>
@@ -1743,49 +1695,8 @@ public sealed partial class TenantOwnerManagerForm : Form
         _selectedBranchId = null;
         _branchCode.Clear();
         _branchName.Clear();
-        _branchManager.SelectedIndex = -1;
         _toggleBranchStatus.Enabled = false;
-        _branchesStatus.Text = "Enter a code and name, then choose a Branch Manager.";
-    }
-
-    /// <summary>
-    /// Points the selected branch at another Branch Manager. The API ends the previous
-    /// assignment and records the replacement, so a branch is never left without one.
-    /// </summary>
-    private async Task AssignBranchManagerAsync()
-    {
-        var branch = GetSelectedBranch();
-        if (branch is null)
-        {
-            _branchesStatus.Text = "Select the branch to assign a manager to.";
-            return;
-        }
-
-        if (_branchManager.SelectedItem is not BranchManagerOption manager)
-        {
-            _branchesStatus.Text = "Choose the employee who will manage this branch.";
-            return;
-        }
-
-        _assignManager.Enabled = false;
-        try
-        {
-            await _managerSetupApi.AssignAsync(
-                branch.Id,
-                manager.UserId,
-                $"Assigned from branch management by the company administrator.");
-            await RefreshBranchesAsync();
-            _branchesStatus.Text = $"{manager.Email} now manages {branch.Name}.";
-        }
-        catch (HttpRequestException exception)
-        {
-            MessageBox.Show(exception.Message, "Could not assign manager",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-        finally
-        {
-            _assignManager.Enabled = true;
-        }
+        _branchesStatus.Text = "Enter a branch code and name, then save the branch.";
     }
 
     // ---- Control factories (same as the platform admin screen) ----

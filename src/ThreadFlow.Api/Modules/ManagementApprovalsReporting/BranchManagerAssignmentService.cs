@@ -25,10 +25,11 @@ public sealed record BranchManagerPreflight(
     int BranchesWithoutManager);
 
 /// <summary>
-/// Owns the "every active branch has exactly one Branch Manager" rule. Assignments are stored in
-/// the master database because they name a tenant account; the branch id is kept as a value so no
-/// cross-database foreign key is introduced. Ending the previous assignment and opening the new
-/// one happens in one master-database transaction, so a manager can never be left half-replaced.
+/// Owns each branch's single active Branch Manager assignment. New branches may exist before the
+/// Tenant Admin assigns a manager. Assignments are stored in the master database because they name
+/// a tenant account; the branch id is kept as a value so no cross-database foreign key is
+/// introduced. Ending the previous assignment and opening the new one happens in one
+/// master-database transaction, so a manager can never be left half-replaced.
 /// </summary>
 public sealed class BranchManagerAssignmentService(
     MasterDbContext masterDb,

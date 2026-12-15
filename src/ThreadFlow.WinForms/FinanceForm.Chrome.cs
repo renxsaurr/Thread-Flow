@@ -16,6 +16,19 @@ public sealed partial class FinanceForm
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmcpRound = 2;
 
+    /// <summary>
+    /// The first solid background behind a control. Several hosts are transparent, and clearing
+    /// a double-buffered surface with a transparent color paints black, which showed as black
+    /// corners around the rounded fields.
+    /// </summary>
+    private static Color SurfaceColor(Control control)
+    {
+        for (var parent = control.Parent; parent is not null; parent = parent.Parent)
+            if (parent.BackColor.A == 255)
+                return parent.BackColor;
+        return control.BackColor.A == 255 ? control.BackColor : SystemColors.Window;
+    }
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
@@ -145,7 +158,7 @@ public sealed partial class FinanceForm
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            g.Clear(Parent?.BackColor ?? BackColor);
+            g.Clear(SurfaceColor(this));
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             if (_hover)
@@ -259,7 +272,7 @@ public sealed partial class FinanceForm
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            g.Clear(Parent?.BackColor ?? BackColor);
+            g.Clear(SurfaceColor(this));
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             var scale = DeviceDpi / 96f;
@@ -503,7 +516,7 @@ public sealed partial class FinanceForm
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            g.Clear(Parent?.BackColor ?? BackColor);
+            g.Clear(SurfaceColor(this));
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
@@ -681,7 +694,7 @@ public sealed partial class FinanceForm
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            g.Clear(Parent?.BackColor ?? BackColor);
+            g.Clear(SurfaceColor(this));
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             var scale = DeviceDpi / 96f;
@@ -1119,7 +1132,7 @@ public sealed partial class FinanceForm
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            g.Clear(Parent?.BackColor ?? BackColor);
+            g.Clear(SurfaceColor(this));
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.Half;
 
@@ -1309,7 +1322,7 @@ public sealed partial class FinanceForm
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            g.Clear(Parent?.BackColor ?? BackColor);
+            g.Clear(SurfaceColor(this));
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.Half;
 
