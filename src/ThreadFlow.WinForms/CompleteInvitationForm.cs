@@ -631,6 +631,7 @@ public sealed class CompleteInvitationForm : Form
     private sealed class RoundedFieldFrame : Panel
     {
         private readonly Control _inner;
+        private readonly Theme.PasswordToggle? _passwordToggle;
         private bool _focused;
 
         public RoundedFieldFrame(Control inner, Color? fill = null)
@@ -676,6 +677,13 @@ public sealed class CompleteInvitationForm : Form
             Click += (_, _) => inner.Focus();
 
             Controls.Add(inner);
+
+            // Password fields get an eye icon that shows or hides what was typed.
+            if (inner is TextBox { UseSystemPasswordChar: true } password)
+            {
+                _passwordToggle = new Theme.PasswordToggle(password, BackColor);
+                Controls.Add(_passwordToggle);
+            }
         }
 
         private void SetFocused(bool focused)
@@ -689,10 +697,15 @@ public sealed class CompleteInvitationForm : Form
             base.OnLayout(levent);
 
             var padding = (int)Math.Round(12 * DeviceDpi / 96f);
+            var paddingRight = _passwordToggle is null
+                ? padding
+                : (int)Math.Round(Theme.PasswordToggle.ReservedWidth * DeviceDpi / 96f);
+            _passwordToggle?.PlaceIn(Width, Height);
+
             if (_inner is TextBox { Multiline: false } textBox)
             {
                 var box = Theme.InputMetrics.SingleLineBox(
-                    Width, Height, textBox.Font, DeviceDpi, padding, padding);
+                    Width, Height, textBox.Font, DeviceDpi, padding, paddingRight);
                 textBox.SetBounds(box.X, box.Y, box.Width, box.Height);
             }
             else

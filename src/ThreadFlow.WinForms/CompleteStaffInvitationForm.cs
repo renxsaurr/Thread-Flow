@@ -86,8 +86,9 @@ public sealed class CompleteStaffInvitationForm : Form
         AddField("Invitation setup token", _token, 308);
         _token.PlaceholderText = "Paste your setup token";
 
-        AddField("Password", _password, 382);
+        // Masked first, so the field frame knows to add the show/hide icon.
         _password.UseSystemPasswordChar = true;
+        AddField("Password", _password, 382);
         _password.PlaceholderText = "Create a password";
 
         var passwordHint = new Label
@@ -364,6 +365,7 @@ public sealed class CompleteStaffInvitationForm : Form
     private sealed class RoundedFieldFrame : Panel
     {
         private readonly TextBox _inner;
+        private readonly Theme.PasswordToggle? _passwordToggle;
         private bool _focused;
 
         public RoundedFieldFrame(TextBox inner)
@@ -393,6 +395,13 @@ public sealed class CompleteStaffInvitationForm : Form
             Click += (_, _) => inner.Focus();
 
             Controls.Add(inner);
+
+            // Password fields get an eye icon that shows or hides what was typed.
+            if (inner is TextBox { UseSystemPasswordChar: true } password)
+            {
+                _passwordToggle = new Theme.PasswordToggle(password, BackColor);
+                Controls.Add(_passwordToggle);
+            }
         }
 
         private void SetFocused(bool focused)
@@ -406,7 +415,12 @@ public sealed class CompleteStaffInvitationForm : Form
             base.OnLayout(levent);
 
             var padding = (int)Math.Round(12 * DeviceDpi / 96f);
-            var box = Theme.InputMetrics.SingleLineBox(Width, Height, _inner.Font, DeviceDpi, padding, padding);
+            var paddingRight = _passwordToggle is null
+                ? padding
+                : (int)Math.Round(Theme.PasswordToggle.ReservedWidth * DeviceDpi / 96f);
+            _passwordToggle?.PlaceIn(Width, Height);
+
+            var box = Theme.InputMetrics.SingleLineBox(Width, Height, _inner.Font, DeviceDpi, padding, paddingRight);
             _inner.SetBounds(box.X, box.Y, box.Width, box.Height);
         }
 
